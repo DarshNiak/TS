@@ -2,6 +2,13 @@
 
 Last updated: 19 December 2026
 
+## How to use this document
+
+- **Build order:** follow the milestones (M0 to M14) in the last section in order. Each milestone ends playable, tested and deployed. Section headings name the milestones that build them.
+- **Numbers:** every number here is a starting balance value. Keep them in `src/data/*.ts` so they can be tuned without touching logic.
+- **Determinism:** everything in `src/sim/` must be deterministic, as in Rooftop Acres: no `Math.random`, no wall-clock time except through commands stamped by the host.
+- **Words:** “the company” = one shared career save. “Member” = one registered player in that company. “Host” = the browser currently running the authoritative simulation.
+
 ## Overview
 
 RTE Truck Simulator is a browser-based, multiplayer truck-driving and logistics game set on Indian roads. It opens in Navsari, Gujarat and grows out to cover the whole country. Players start as hired drivers, then build a transport company together with friends. All of it runs in a web browser with no install.
@@ -51,7 +58,7 @@ The main audience is Indian PC gamers aged 16 to 35 who already play driving or 
 | Content creator | Streams or records play | Good-looking, shareable moments | Photo mode, replay camera, streamer-safe music |
 | Low-spec player | Older laptop or Chromebook | Just play, no install | Low preset, under 2 GB first download, cloud saves |
 
-## Core gameplay
+## Core gameplay (M1–M5)
 
 The core loop is: take a job, couple the trailer, drive it safely, deliver on time, get paid, and put the money back into the business. Each part of that loop has to feel good on its own.
 
@@ -85,7 +92,7 @@ The core loop is: take a job, couple the trailer, drive it safely, deliver on ti
 - Fatigue and rest at dhabas, fuel stations and truck lay-bys. Dhabas also serve as save points and social hubs in multiplayer.
 - A day and night cycle, with weather that includes monsoon rain, waterlogging, fog in winter and heat haze.
 
-## Career mode
+## Career mode (M6, M10)
 
 The career moves through five stages, from a hired driver in Navsari to the owner of a fleet that spans India. Each stage unlocks new systems, so the game opens up gradually instead of showing everything on day one.
 
@@ -110,7 +117,7 @@ Levels earn skill points across 6 trees: long distance, high-value cargo, fragil
 - Demand changes by season. Mango season raises demand for refrigerated transport; Diwali raises demand for consumer goods.
 - Balance target: a new player buys a first truck in 4 to 6 hours of play and a first garage in about 12 hours.
 
-## Multiplayer
+## Multiplayer (M8–M9)
 
 In multiplayer, friends run one shared transport company: one bank account, one garage network and one fleet, like a farm shared in co-op farming games. A host creates a company save and others join by invite link. Play drops in and out freely, so the company keeps going when someone leaves.
 
@@ -151,7 +158,7 @@ In multiplayer, friends run one shared transport company: one bank account, one 
 - Voice chat is off by default for players under 18.
 - Private company sessions can be invite-only.
 
-## India map
+## India map (M3, M10–M11, M14+)
 
 The map starts in Navsari, Gujarat, the player’s home town and first garage. It then grows outward along real highway corridors until it covers India. The map is a scaled recreation, not a 1:1 copy: highways are compressed (roughly 1:15 to 1:20) while towns and landmarks are kept recognisable.
 
@@ -182,7 +189,7 @@ The map starts in Navsari, Gujarat, the player’s home town and first garage. I
 - Each region needs its own buildings, temples, shop fronts, vegetation, vehicles and ambient sound.
 - Real company names are not used without permission. Factories and logistics firms are invented, original brands.
 
-## Graphics and audio
+## Graphics and audio (M7, M12)
 
 The visual target is near-AAA quality on a high-end PC browser through WebGPU, with presets that scale down to integrated graphics. A browser cannot match a native AAA game on every count. The plan is to match it where players look most: the truck, the cab, the lighting and the weather.
 
@@ -211,7 +218,7 @@ The visual target is near-AAA quality on a high-end PC browser through WebGPU, w
 - In-cab radio with licensed or original Indian music stations, and support for internet radio streams.
 - A GPS voice in English, Hindi and Gujarati at launch, with more languages per region.
 
-## Technical architecture
+## Technical architecture (M0, M8, M8.5)
 
 The game is a TypeScript web app. Truck physics and rendering run on the player’s own machine. There is no game server: one player’s browser, the host, runs the company and owns everything of value, such as money, cargo, jobs and truck ownership. Firebase (Authentication and Firestore) holds accounts and cloud saves. The map streams in tiles, so the first drive starts long before the full world has downloaded.
 
@@ -268,7 +275,7 @@ Each browser loads only the map tiles near its truck from the CDN. In co-op, eve
 - A new tile streams in within 2 seconds at highway speed, so no grey gaps or pop-in near the road.
 - Network: 10 ticks and 10 truck positions per second, under 10 KB/s per player. The host’s upload grows with each player, which sets the co-op limit.
 
-## Monetization, platforms and accessibility
+## Monetization, platforms and accessibility (M12–M13)
 
 The recommended model is a free demo plus a one-time purchase of the base game, with paid region expansions. It suits sim players, who usually dislike pay-to-win. Nothing that is sold affects career progress or the economy.
 
@@ -295,22 +302,32 @@ The recommended model is a free demo plus a one-time purchase of the base game, 
 - Colour-blind modes, subtitles for all voice and radio, and an option to scale the interface.
 - The game is available in English, Hindi and Gujarati at launch, with more Indian languages per region.
 
-## Roadmap, risks and open questions
+## Milestones, risks and open questions
 
-The proposed plan reaches version 1.0 in October 2028, about 22 months after work starts in January 2027. Each phase ends at a quality gate, and the next phase starts only once the gate is passed.
+The game is built in 16 milestones, M0 to M14 plus M8.5. Each one ends playable, tested (unit tests and a Playwright check) and committed, as in Rooftop Acres. The Navsari vertical slice is playable at M5; co-op arrives at M8; version 1.0 ships at M13; map regions follow from M14.
 
-```mermaid
-flowchart LR
-  A["Pre-production<br/>Jan–Mar 2027"] --> G1{{"Gate 1<br/>60 fps on Medium"}}
-  G1 --> B["Vertical slice<br/>Apr–Sep 2027<br/>Navsari to Surat"] --> G2{{"Gate 2<br/>testers rate fun 4/5"}}
-  G2 --> C["Alpha<br/>Oct 2027–Mar 2028<br/>co-op, all of Gujarat"] --> G3{{"Gate 3<br/>16-player co-op stable"}}
-  G3 --> D["Early access<br/>Apr–Sep 2028<br/>Mumbai and JNPT"] --> G4{{"Gate 4<br/>99.5% crash-free"}}
-  G4 --> E["1.0 launch<br/>Oct 2028, around Diwali<br/>new region every 6–9 months"]
-```
+### Milestones / build order
 
-*Version 1.0 ships in about 22 months, behind four quality gates (proposed dates).*
+| # | Milestone | Contents | “Done” means |
+| --- | --- | --- | --- |
+| M0 | Skeleton | Vite, TypeScript, Vitest; folder layout; fixed-step game loop; WebGPU renderer with WebGL2 fallback; flat test track; PWA basics; deploy to Firebase Hosting | Test track renders at 60 fps on the reference laptop; deployed |
+| M1 | Drive a truck | Rapier physics in WASM; one 4x2 tractor; engine, clutch and gearbox (automatic and manual H); keyboard, gamepad and wheel input; cab and chase cameras; engine sound v1 | Drive, shift and brake smoothly on the test track; physics unit tests pass |
+| M2 | Trailers and cargo | Coupling; articulated trailer and jack-knifing; load mass changes handling; damage; top-down reversing camera; delivery bay | Couple a trailer, haul it and reverse it into a bay |
+| M3 | Navsari world | World pipeline (OpenStreetMap to road editor to 1 km tiles); Navsari town, Dandi road and NH48 to Surat and Hazira; tile streaming; signs in English, Hindi and Gujarati (map phase 0) | Drive Navsari to Surat at 80 km/h with no pop-in or stalls |
+| M4 | Jobs and economy core | Depots and cargo from local industry; quick jobs; pay formula; diesel, tolls and fines; GPS route planner and navigation | First job-to-rupees loop takes under 10 minutes |
+| M5 | Indian traffic and road rules | AI traffic (two-wheelers, autos, buses, tractors, animals); signals; toll plazas; weighbridges; RTO checks; fatigue and dhabas; day and night; monsoon rain | A 30-minute drive in traffic with no stuck AI; vertical slice playable |
+| M6 | Career and saves | Career stages 1 to 3 (hired driver, owner-operator with a loan, first garage and hired AI drivers); skills; upgrades and servicing; IndexedDB saves, autosave, backups, offline catch-up | First truck bought in 4 to 6 hours of play; close and reopen at any time |
+| M7 | Graphics pass 1 | PBR trucks and cab interiors; HDR sky and time of day; shadows, SSAO, TAA and upscaling; wet roads, fog, dust; presets Low to Ultra | Medium hits 60 fps on the reference laptop; Ultra matches the target screenshots |
+| M8 | Multiplayer co-op | Trystero room and 5-letter code; host-sequenced lockstep at 10 Hz; local truck prediction and pose playback; state transfer; hashes and resync; host hand-over; local mirrors; roles and permissions; company log; chat | Two to four browsers deliver jobs together; the host leaves and another member takes over |
+| M8.5 | Company in the cloud (Firebase) | Firebase Authentication with username and PIN; Firestore `companies/{id}`, `codes/{CODE}`, `users`, `admins`; upload at most every 8 s and on leaving; device-to-cloud reconcile; join by code with nobody online; `firestore.rules` tested in the emulator | Open a company from a new device; join by code while nobody is online |
+| M9 | Convoys, voice and team jobs | Convoys up to 16; shared GPS markers; push-to-talk CB radio; split cargo; oversize loads with an escort; public convoy rooms; report, mute and ghosting | Four friends run an oversize team job with voice |
+| M10 | Bigger career and all of Gujarat | Career stages 4 and 5 (contracts, several garages, hubs); seasonal demand; map grows to Vadodara, Ahmedabad and the rest of Gujarat | Run a company with three garages across Gujarat |
+| M11 | Mumbai and the launch map | Mumbai, JNPT port and the expressway (map phase 1 complete); truck customisation and Indian truck art; photo mode and replays | Full phase 1 map drivable end to end |
+| M12 | Audio, accessibility and polish | Recorded engine banks; regional ambience; radio; GPS voice in English, Hindi and Gujarati; remappable controls, colour-blind modes, subtitles; performance pass | Early access build ready |
+| M13 | Monetisation and release 1.0 | Free demo and paid split; UPI and card payments; cosmetics store; crash reporting; balance tuning | Release 1.0 |
+| M14+ | Region expansions | One milestone per map phase: Western India, North, South, East and North-East, then full India | Each region ships as a playable expansion |
 
-Region expansions after 1.0 follow the map phases in the India map section. The dates assume a core team of about 15 to 20 people (see Open questions).
+No dates are set yet; they depend on the team size (see Open questions).
 
 ### Risks
 
@@ -329,7 +346,7 @@ Region expansions after 1.0 follow the map phases in the India map section. The 
 ### Open questions
 
 - [ ] Should version 1 pursue licences for real Indian truck brands, or stay with original designs?
-- [ ] What is the team size and budget? The schedule assumes about 15 to 20 people.
+- [ ] What is the team size and budget? Dates for each milestone depend on it.
 - [ ] Should the game be free-to-play with cosmetics only, or the demo-plus-purchase model proposed here?
 - [ ] Should co-op go up to 16 players, or start at 8? With peer-to-peer, the host’s upload is the limit.
 - [ ] Should a TURN relay (a small paid service, not a game server) be added so co-op works on strict networks?
