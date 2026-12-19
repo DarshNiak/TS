@@ -1,7 +1,7 @@
 // Smoke check: serve the production build, open it in Chromium, wait for frames, and
 // check the HUD numbers. Runs once with the default backend and once with ?webgl.
 // Usage: npm run build && npm run e2e   (screenshots go to tests/e2e/out/)
-const { chromium } = require('playwright');
+const { chromium, devices } = require('playwright');
 const { spawn } = require('node:child_process');
 const { mkdirSync } = require('node:fs');
 const path = require('node:path');
@@ -73,6 +73,48 @@ async function check(browser, query, name, drive) {
   return fail;
 }
 
+// Phone: emulated Pixel 7 held sideways, driven with real multi-touch events (one thumb on the
+// accelerator, the other dragging the wheel), plus a portrait screenshot for the rotate hint.
+async function phone(browser) {
+  const ctx = await browser.newContext({ ...devices['Pixel 7 landscape'] });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  await page.goto(`http://localhost:${PORT}/?nosw&webgl`);
+  await page.waitForFunction(() => window.__rte && window.__rte.frames > 60, null, { timeout: 30000 });
+  const fail = [];
+  if (!(await page.locator('#touch').isVisible())) fail.push('touch controls not shown');
+  await page.screenshot({ path: path.join(out, 'phone-start.png') });
+  const centre = async (sel) => { const b = await page.locator(sel).boundingBox(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; };
+  await page.locator('#touch [data-a="parking"]').tap();
+  const gas = await centre('#touch .accel'), wheel = await centre('#touch .wheel');
+  const cdp = await ctx.newCDPSession(page);
+  const touch = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map((p, i) => ({ x: p.x, y: p.y, id: p.id ?? i })) });
+  await touch('touchStart', [{ ...gas, id: 1 }]);
+  await page.waitForTimeout(6000);
+  const straight = await page.evaluate(() => ({ ...window.__rte.truck }));
+  // second thumb on the wheel, slide left: steer left while still accelerating
+  await touch('touchStart', [{ ...gas, id: 1 }, { ...wheel, id: 2 }]);
+  for (let i = 1; i <= 5; i++) { await touch('touchMove', [{ ...gas, id: 1 }, { x: wheel.x - i * 14, y: wheel.y, id: 2 }]); await page.waitForTimeout(50); }
+  await page.waitForTimeout(3000);
+  await page.screenshot({ path: path.join(out, 'phone-drive.png') });
+  const turned = await page.evaluate(() => ({ ...window.__rte.truck }));
+  await touch('touchEnd', []);
+  console.log(`     phone: ${straight.kmh.toFixed(1)} km/h, heading ${straight.heading.toFixed(2)} → ${turned.heading.toFixed(2)} after steering left`);
+  if (!(straight.kmh > 10)) fail.push(`phone: truck did not drive off (${straight.kmh.toFixed(1)} km/h)`);
+  if (!(turned.heading - straight.heading > 0.15)) fail.push('phone: wheel did not steer left');
+  await page.setViewportSize({ width: 412, height: 839 });
+  await page.waitForTimeout(800);
+  await page.screenshot({ path: path.join(out, 'phone-portrait.png') });
+  if (!(await page.locator('#rotate').isVisible())) fail.push('phone: no rotate hint in portrait');
+  if (errors.length) fail.push('phone page errors: ' + errors.join(' | '));
+  const s = await page.evaluate(() => ({ ...window.__rte }));
+  console.log(`${fail.length ? 'FAIL' : 'ok  '} phone: backend=${s.backend} fps=${s.fps}`);
+  await ctx.close();
+  return fail;
+}
+
 (async () => {
   mkdirSync(out, { recursive: true });
   const server = await serve();
@@ -81,6 +123,7 @@ async function check(browser, query, name, drive) {
   try {
     failures = failures.concat(await check(browser, '?nosw', 'auto'));
     failures = failures.concat(await check(browser, '?nosw&webgl', 'webgl2', true));
+    failures = failures.concat(await phone(browser));
   } finally {
     await browser.close();
     server.kill();

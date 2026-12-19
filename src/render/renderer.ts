@@ -44,11 +44,11 @@ export async function chooseBackend(params: URLSearchParams): Promise<Backend> {
   return (await webgpuUsable()) ? 'webgpu' : 'webgl2';
 }
 
-export async function createRenderer(host: HTMLElement, want: Backend): Promise<{ renderer: THREE.WebGPURenderer; backend: Backend }> {
+export async function createRenderer(host: HTMLElement, want: Backend, pixelRatio = Math.min(window.devicePixelRatio || 1, 2)): Promise<{ renderer: THREE.WebGPURenderer; backend: Backend }> {
   const renderer = new THREE.WebGPURenderer({ antialias: true, forceWebGL: want === 'webgl2' });
   await renderer.init();
   const backend: Backend = (renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend ? 'webgpu' : 'webgl2';
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setPixelRatio(pixelRatio);
   renderer.setSize(host.clientWidth, host.clientHeight);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;

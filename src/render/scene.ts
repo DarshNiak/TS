@@ -45,7 +45,7 @@ export interface GameScene {
   sun: THREE.DirectionalLight;
 }
 
-export function buildScene(): GameScene {
+export function buildScene(quality: { shadowSize: number; trees: number } = { shadowSize: 2048, trees: 600 }): GameScene {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(SKY);
   scene.fog = new THREE.Fog(SKY, 250, 1400);
@@ -54,7 +54,7 @@ export function buildScene(): GameScene {
   const sun = new THREE.DirectionalLight(0xfff1d6, 2.6);
   sun.position.set(120, 180, 80);
   sun.castShadow = true;
-  sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.mapSize.set(quality.shadowSize, quality.shadowSize);
   const sc = sun.shadow.camera;
   sc.left = -60; sc.right = 60; sc.top = 60; sc.bottom = -60; sc.near = 10; sc.far = 500;
   sun.shadow.bias = -0.0004;
@@ -124,7 +124,7 @@ export function buildScene(): GameScene {
 
   // trees around the track (one instanced draw call for trunks, one for crowns)
   const rng = new Rng(7);
-  const count = 600;
+  const count = quality.trees;
   const trunkGeo = new THREE.CylinderGeometry(0.18, 0.25, 3, 6);
   trunkGeo.translate(0, 1.5, 0);
   const crownGeo = new THREE.IcosahedronGeometry(2.2, 1);

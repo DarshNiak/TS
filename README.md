@@ -4,7 +4,7 @@ A browser truck-driving and logistics game set on Indian roads, starting in Navs
 Co-op is peer-to-peer (no game server), with Firebase for accounts and cloud saves.
 
 - Product requirements and build order: [RTE-Truck-Simulator-PRD.md](RTE-Truck-Simulator-PRD.md)
-- Current milestone: **M1 — Drive a truck** (Rapier physics, a 4x2 tractor, engine/clutch/gearbox, keyboard, gamepad and wheel input, chase and cab cameras, engine sound). Done before it: M0 — Skeleton.
+- Current milestone: **M1 — Drive a truck** (Rapier physics, a 4x2 tractor, engine/clutch/gearbox, keyboard, gamepad wheel and touch input (phones), chase and cab cameras, engine sound). Done before it: M0 — Skeleton.
 - Play the latest build: https://darshniak.github.io/TS/
 
 ## Develop
@@ -39,6 +39,12 @@ software adapter), `?nosw` skips the service worker.
 | K | Set up a steering wheel and pedals |
 | M | Mute |
 | H | Show / hide the controls card |
+
+Phones and tablets (hold sideways): on-screen steering wheel (slide your thumb left or right),
+GAS and BRAKE pedals, buttons for parking brake, camera, gearbox, engine, reset, mute, help and
+full screen; + and − shift buttons appear in manual. Drag to look around, pinch to zoom. Phones
+get a lighter graphics preset (`?hq` forces full quality, `?lq` the light one, `?touch` shows
+the touch controls on a desktop). Add it to the home screen to play full screen in landscape.
 
 Gamepad (standard layout): left stick steers, RT / LT accelerate and brake, RB / LB shift,
 X parking brake, Y camera, B engine, Back gearbox mode. Steering wheels are calibrated once

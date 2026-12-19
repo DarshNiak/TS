@@ -9,7 +9,7 @@ export interface HudStats {
   frames: number;
   tick: number;
   /** the player's truck, for the smoke check */
-  truck?: { speed: number; kmh: number; gear: string; rpm: number; x: number; z: number; camera: string };
+  truck?: { speed: number; kmh: number; gear: string; rpm: number; x: number; z: number; heading: number; camera: string };
 }
 
 declare global {

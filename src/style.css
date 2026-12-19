@@ -40,3 +40,62 @@ body { font: 13px/1.4 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; 
 #wheelsetup .meter i { display: block; height: 100%; width: 0; background: #4cc38a; }
 #wheelsetup button { margin: 4px 6px 0 0; padding: 6px 12px; border: 0; border-radius: 6px; background: #2f6feb; color: #fff; font: inherit; cursor: pointer; }
 #wheelsetup button[data-a='close'] { background: #3a414b; }
+
+/* ---- phones and tablets ---- */
+body.touch { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+body.touch #app { touch-action: none; }
+#touch { position: absolute; inset: 0; pointer-events: none; }
+#touch > * { pointer-events: auto; touch-action: none; }
+#touch .btns {
+  position: absolute; top: max(8px, env(safe-area-inset-top)); right: max(8px, env(safe-area-inset-right));
+  display: flex; gap: 6px;
+}
+#touch button {
+  width: 42px; height: 42px; border: 0; border-radius: 10px; padding: 0;
+  background: rgba(10, 14, 20, 0.55); color: #fff; font: 600 15px system-ui, sans-serif;
+}
+#touch button.on { background: rgba(255, 255, 255, 0.35); }
+#touch button.lit { background: #b8860b; }
+#touch .wheel {
+  position: absolute; left: max(16px, env(safe-area-inset-left)); bottom: max(16px, env(safe-area-inset-bottom));
+  width: 34vh; height: 34vh; max-width: 190px; max-height: 190px; min-width: 120px; min-height: 120px;
+}
+#touch .rim {
+  width: 100%; height: 100%; box-sizing: border-box; border-radius: 50%;
+  border: 14px solid rgba(20, 22, 26, 0.72); background: radial-gradient(circle, rgba(20, 22, 26, 0.72) 16%, rgba(255, 255, 255, 0.08) 17%);
+  position: relative;
+}
+#touch .rim i { position: absolute; left: 50%; top: -14px; width: 6px; height: 14px; margin-left: -3px; background: #e8742a; border-radius: 3px; }
+#touch .pedals {
+  position: absolute; right: max(16px, env(safe-area-inset-right)); bottom: max(16px, env(safe-area-inset-bottom));
+  display: flex; align-items: flex-end; gap: 12px;
+}
+#touch .pedal {
+  display: grid; place-items: center; border-radius: 14px; color: rgba(255, 255, 255, 0.85);
+  font: 700 12px system-ui, sans-serif; letter-spacing: 0.08em; background: rgba(10, 14, 20, 0.6);
+  border: 2px solid rgba(255, 255, 255, 0.18);
+}
+#touch .brake { width: 86px; height: 22vh; min-height: 80px; max-height: 120px; }
+#touch .accel { width: 74px; height: 36vh; min-height: 120px; max-height: 190px; }
+#touch .pedal.on { background: rgba(232, 116, 42, 0.6); border-color: #e8742a; }
+#touch .brake.on { background: rgba(200, 50, 50, 0.6); border-color: #e05050; }
+#touch .shift {
+  position: absolute; right: max(16px, env(safe-area-inset-right)); bottom: calc(max(16px, env(safe-area-inset-bottom)) + min(36vh, 190px) + 12px);
+  display: flex; flex-direction: column; gap: 8px;
+}
+#touch .shift[hidden] { display: none; }
+#touch .shift button { width: 74px; height: 46px; font-size: 22px; }
+body.touch #dash { right: auto; left: max(8px, env(safe-area-inset-left)); bottom: auto; top: max(8px, env(safe-area-inset-top)); width: 180px; padding: 6px 12px; }
+body.touch #dash .spd { font-size: 30px; }
+body.touch #dash .gear { font-size: 22px; }
+body.touch #hud { display: none; }
+body.touch #help { left: 50%; transform: translateX(-50%); top: 60px; width: min(380px, calc(100% - 440px)); min-width: 220px; max-height: calc(100% - 76px); overflow: auto; box-sizing: border-box; }
+body.touch #help p { margin: 4px 0 0; }
+body:not(.touch) #help .touchhelp, body.touch #help .keys { display: none; }
+#rotate { display: none; }
+@media (orientation: portrait) {
+  body.touch #rotate {
+    display: grid; place-items: center; position: absolute; inset: 0; z-index: 10; padding: 24px; text-align: center;
+    background: rgba(14, 17, 22, 0.92); font-size: 17px;
+  }
+}

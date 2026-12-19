@@ -9,6 +9,7 @@ import { EngineVoice } from './audio/engine';
 import { Input, type Action } from './input/input';
 import { CameraRig } from './render/cameras';
 import { chooseBackend, createRenderer, watchWebGPU } from './render/renderer';
+import { chooseQuality, isTouchDevice } from './render/quality';
 import { buildScene } from './render/scene';
 import { buildTruck } from './render/truckmodel';
 import { DriverAssist, type Command } from './sim/assist';
@@ -19,6 +20,7 @@ import { ovalPoint } from './sim/track';
 import { Truck } from './sim/truck';
 import { Dash } from './ui/dash';
 import { Hud } from './ui/hud';
+import { TouchControls } from './ui/touch';
 import { WheelSetup } from './ui/wheelsetup';
 import './style.css';
 
@@ -43,6 +45,10 @@ function commandFor(a: Action): Command | null {
 async function boot(): Promise<void> {
   const host = document.getElementById('app')!;
   const params = new URLSearchParams(location.search);
+  const touch = isTouchDevice(params);
+  const quality = chooseQuality(params, touch);
+  // on its own page (not framed), use the whole screen around notches and rounded corners
+  if (window.self === window.top) document.querySelector('meta[name=viewport]')?.setAttribute('content', 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover');
   const loading = document.createElement('div');
   loading.id = 'loading';
   loading.textContent = 'Loading…';
@@ -52,18 +58,30 @@ async function boot(): Promise<void> {
   try {
     const want = await chooseBackend(params);
     if (want === 'webgpu') watchWebGPU(params);
-    [made] = await Promise.all([createRenderer(host, want), initPhysics()]);
+    [made] = await Promise.all([createRenderer(host, want, quality.pixelRatio), initPhysics()]);
   } catch (err) {
     host.innerHTML = '<p class="fatal">This browser cannot run 3D graphics (no WebGPU or WebGL2). Try a recent Chrome, Edge or Firefox.</p>';
     throw err;
   }
   loading.remove();
   const { renderer, backend } = made;
-  const { scene, sun } = buildScene();
+  const { scene, sun } = buildScene(quality);
   const hud = new Hud(host, backend);
   const dash = new Dash(host, SARATHI);
   const input = new Input();
   const wheelSetup = new WheelSetup(host, input);
+  let touchUi: TouchControls | null = null;
+  const enableTouch = () => {
+    if (touchUi) return;
+    touchUi = new TouchControls(host, input);
+    const rotate = document.createElement('div');
+    rotate.id = 'rotate';
+    rotate.textContent = 'Turn your phone sideways to drive.';
+    host.appendChild(rotate);
+  };
+  if (touch) enableTouch();
+  // a touchscreen laptop: show the touch controls once the screen is touched
+  window.addEventListener('touchstart', enableTouch, { once: true, passive: true });
 
   const world = createWorld(DT);
   const truck = new Truck(world, SARATHI, spawnPoint());
@@ -103,10 +121,13 @@ async function boot(): Promise<void> {
     last = performance.now();
     clock.reset();
   });
-  window.addEventListener('resize', () => {
+  const resize = () => {
     renderer.setSize(host.clientWidth, host.clientHeight);
     rig.resize(host.clientWidth / host.clientHeight);
-  });
+  };
+  window.addEventListener('resize', resize);
+  // phones report the new size a moment after rotating
+  window.addEventListener('orientationchange', () => setTimeout(resize, 250));
 
   renderer.setAnimationLoop(() => {
     const now = performance.now();
@@ -175,9 +196,10 @@ async function boot(): Promise<void> {
     renderer.render(scene, rig.camera);
     hud.stats.truck = {
       speed: truck.speed, kmh: Math.abs(truck.speed) * 3.6, gear: gearLabel(truck.dt), rpm: truck.dt.rpm,
-      x: cur.p.x, z: cur.p.z, camera: rig.mode,
+      x: cur.p.x, z: cur.p.z, heading: truck.heading(), camera: rig.mode,
     };
     hud.frame(dt, tick);
+    touchUi?.update(assist.steerNow, truck.dt.mode === 'manual', assist.parkingBrake);
     dash.update({ speed: truck.speed, dt: truck.dt, parking: assist.parkingBrake, dir: assist.dir, muted: settings.muted, device: input.lastDevice });
   });
 

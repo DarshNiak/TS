@@ -32,6 +32,14 @@ export class Dash {
     this.help = document.createElement('div');
     this.help.id = 'help';
     this.help.innerHTML = `<h2>Controls</h2>
+      <div class="touchhelp">
+      <p>Hold <b>GAS</b> to drive and <b>BRAKE</b> to slow down. Keep holding BRAKE at a stop to reverse.</p>
+      <p>Slide your thumb left or right on the wheel to steer.</p>
+      <p>Buttons: <b>P</b> parking brake, 🎥 camera, <b>A/M</b> gearbox (manual shows + and −), 🔑 engine, ↺ reset, ? this card.</p>
+      <p>Drag the view to look around; pinch to zoom.</p>
+      <p>Tap <b>P</b> to release the parking brake and drive off.</p>
+      </div>
+      <div class="keys">
       <table>
         <tr><td>W / ↑</td><td>Accelerate (in reverse: brake)</td></tr>
         <tr><td>S / ↓</td><td>Brake; hold at a stop for reverse</td></tr>
@@ -50,7 +58,8 @@ export class Dash {
         <tr><td>H</td><td>Show / hide this card</td></tr>
       </table>
       <p>Gamepad: stick steers, RT/LT pedals, RB/LB shift, X parking brake, Y camera, B engine, Back gearbox.</p>
-      <p>Release the parking brake (Space) to drive off.</p>`;
+      <p>Release the parking brake (Space) to drive off.</p>
+      </div>`;
     host.appendChild(this.help);
   }
 

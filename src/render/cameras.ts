@@ -32,13 +32,28 @@ export class CameraRig {
     this.orbit.enabled = false;
 
     let px = 0, py = 0;
+    // two fingers pinch-zoom the chase camera; one finger (or the mouse) looks around
+    const fingers = new Map<number, { x: number; y: number }>();
+    let pinch = 0;
+    const spread = () => { const [a, b] = [...fingers.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
     dom.addEventListener('pointerdown', (e) => {
       if (this.mode === 'free') return;
+      fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      dom.setPointerCapture(e.pointerId);
+      if (fingers.size === 2) { this.dragging = false; pinch = spread(); return; }
       this.dragging = true;
       px = e.clientX; py = e.clientY;
-      dom.setPointerCapture(e.pointerId);
     });
     dom.addEventListener('pointermove', (e) => {
+      const f = fingers.get(e.pointerId);
+      if (f) { f.x = e.clientX; f.y = e.clientY; }
+      if (fingers.size === 2) {
+        const d = spread();
+        if (this.mode === 'chase' && pinch > 0 && d > 0) this.dist = Math.max(7, Math.min(40, (this.dist * pinch) / d));
+        pinch = d;
+        this.lastDrag = performance.now();
+        return;
+      }
       if (!this.dragging) return;
       const k = this.mode === 'cab' ? 0.004 : 0.006;
       this.yaw -= (e.clientX - px) * k;
@@ -46,7 +61,7 @@ export class CameraRig {
       px = e.clientX; py = e.clientY;
       this.lastDrag = performance.now();
     });
-    const up = () => { this.dragging = false; this.lastDrag = performance.now(); };
+    const up = (e: PointerEvent) => { fingers.delete(e.pointerId); this.dragging = false; this.lastDrag = performance.now(); };
     dom.addEventListener('pointerup', up);
     dom.addEventListener('pointercancel', up);
     dom.addEventListener('wheel', (e) => {

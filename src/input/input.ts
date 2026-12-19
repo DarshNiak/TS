@@ -54,7 +54,20 @@ const KEY_ACTIONS: Record<string, Action> = {
   Digit6: 'gear6', Digit7: 'gear7', Digit8: 'gear8', Digit9: 'gear9',
 };
 
+/** State of the on-screen touch controls (ui/touch.ts writes it). */
+export interface TouchState {
+  /** a finger is on the steering wheel */
+  steering: boolean;
+  /** -1 right .. +1 left */
+  steer: number;
+  accel: boolean;
+  brake: boolean;
+}
+
 export class Input {
+  readonly touch: TouchState = { steering: false, steer: 0, accel: false, brake: false };
+  private tAccel = 0;
+  private tBrake = 0;
   private keys = new Set<string>();
   private actions: Action[] = [];
   private kAccel = 0;
@@ -62,7 +75,7 @@ export class Input {
   private kClutch = 0;
   private padPrev = new Map<number, boolean[]>();
   /** what was used last, for the help text */
-  lastDevice: 'keyboard' | 'gamepad' | 'wheel' = 'keyboard';
+  lastDevice: 'keyboard' | 'gamepad' | 'wheel' | 'touch' = 'keyboard';
   cals = loadCalibrations();
   /** while the wheel setup screen is open, game input pauses */
   paused = false;
@@ -83,6 +96,11 @@ export class Input {
     return codes.some((c) => this.keys.has(c));
   }
 
+  /** Queue a one-shot action (on-screen buttons). */
+  push(a: Action): void {
+    if (!this.paused) this.actions.push(a);
+  }
+
   /** One-shot actions since the last call. */
   takeActions(): Action[] {
     return this.actions.splice(0);
@@ -98,6 +116,15 @@ export class Input {
     let steer = (this.down('KeyA', 'ArrowLeft') ? 1 : 0) - (this.down('KeyD', 'ArrowRight') ? 1 : 0);
     let analog = false;
     let accel = this.kAccel, brake = this.kBrake, clutch = this.kClutch;
+    // on-screen pedals ramp like the keyboard; the on-screen wheel is analog
+    const t = this.touch;
+    this.tAccel = ramp(this.tAccel, t.accel, 2.5, 6);
+    this.tBrake = ramp(this.tBrake, t.brake, 3, 8);
+    accel = Math.max(accel, this.tAccel);
+    brake = Math.max(brake, this.tBrake);
+    // a thumb on glass is coarse: let the assist ease it and narrow it with speed, like keys
+    if (t.steering) { steer = t.steer; analog = false; }
+    if (t.steering || t.accel || t.brake) this.lastDevice = 'touch';
 
     const pads = typeof navigator !== 'undefined' && navigator.getGamepads ? navigator.getGamepads() : [];
     for (const p of pads) {
