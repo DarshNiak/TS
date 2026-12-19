@@ -7,3 +7,36 @@ body { font: 13px/1.4 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; 
   background: rgba(10, 14, 20, 0.62); pointer-events: none; font-variant-numeric: tabular-nums;
 }
 .fatal { max-width: 32em; margin: 20vh auto; padding: 0 16px; font-size: 16px; }
+#loading { position: absolute; inset: 0; display: grid; place-items: center; font-size: 16px; opacity: 0.8; }
+#dash {
+  position: absolute; right: 16px; bottom: 16px; width: 220px; padding: 10px 14px; border-radius: 12px;
+  background: rgba(10, 14, 20, 0.66); pointer-events: none; font-variant-numeric: tabular-nums;
+}
+#dash .row { display: flex; align-items: baseline; gap: 6px; }
+#dash .spd { font-size: 40px; line-height: 1; min-width: 2.2em; text-align: right; }
+#dash .unit { opacity: 0.7; flex: 1; }
+#dash .gear { font-size: 30px; padding: 0 8px; border-radius: 6px; background: rgba(255, 255, 255, 0.12); }
+#dash .gear.rev { background: #b33; }
+#dash .rev { position: relative; height: 8px; margin: 8px 0 4px; border-radius: 4px; background: rgba(255, 255, 255, 0.15); overflow: hidden; }
+#dash .rev i { display: block; height: 100%; width: 0; background: #4cc38a; }
+#dash .rev i.hot { background: #e0533d; }
+#dash .rev .red { position: absolute; top: 0; bottom: 0; right: 0; background: rgba(224, 83, 61, 0.35); }
+#dash .small { justify-content: space-between; font-size: 12px; opacity: 0.85; }
+#dash .warn { margin-top: 4px; color: #ffcf5a; font-size: 12px; }
+#dash .warn:empty { display: none; }
+#dash em.p { font-style: normal; font-weight: 700; padding: 0 4px; border: 1.5px solid #ffcf5a; border-radius: 50%; margin-right: 2px; }
+#help {
+  position: absolute; left: 12px; top: 48px; max-width: 360px; padding: 10px 14px; border-radius: 10px;
+  background: rgba(10, 14, 20, 0.78); font-size: 12px;
+}
+#help h2, #wheelsetup h2 { margin: 0 0 6px; font-size: 15px; }
+#help td:first-child { padding-right: 12px; white-space: nowrap; color: #ffcf5a; }
+#help p { margin: 6px 0 0; opacity: 0.85; }
+#wheelsetup { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(0, 0, 0, 0.45); }
+#wheelsetup[hidden], #help[hidden] { display: none; }
+#wheelsetup .card { width: min(420px, 90vw); padding: 16px 18px; border-radius: 12px; background: #161b22; }
+#wheelsetup .dev { opacity: 0.6; font-size: 11px; word-break: break-all; }
+#wheelsetup .meter { height: 8px; border-radius: 4px; background: #2a313b; overflow: hidden; margin: 10px 0; }
+#wheelsetup .meter i { display: block; height: 100%; width: 0; background: #4cc38a; }
+#wheelsetup button { margin: 4px 6px 0 0; padding: 6px 12px; border: 0; border-radius: 6px; background: #2f6feb; color: #fff; font: inherit; cursor: pointer; }
+#wheelsetup button[data-a='close'] { background: #3a414b; }

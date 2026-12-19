@@ -17,7 +17,9 @@ export default defineConfig({
   build: {
     target: 'es2022',
     chunkSizeWarningLimit: 1500,
-    rollupOptions: { output: { manualChunks: (id: string) => (id.includes('node_modules/three') ? 'three' : undefined) } },
+    // Rapier ships its WebAssembly inlined (≈1.6 MB gzipped); it gets its own long-cached chunk
+    chunkSizeWarningLimit: 4500,
+    rollupOptions: { output: { manualChunks: (id: string) => (id.includes('node_modules/three') ? 'three' : id.includes('@dimforge') ? 'rapier' : undefined) } },
   },
   test: { environment: 'node', include: ['tests/**/*.test.ts'] },
 } as any);

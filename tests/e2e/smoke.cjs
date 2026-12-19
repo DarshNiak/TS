@@ -19,7 +19,7 @@ function serve() {
   });
 }
 
-async function check(browser, query, name) {
+async function check(browser, query, name, drive) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e)));
@@ -29,8 +29,43 @@ async function check(browser, query, name) {
   await page.waitForTimeout(1500);
   const s = await page.evaluate(() => ({ ...window.__rte }));
   await page.screenshot({ path: path.join(out, `${name}.png`) });
-  await page.close();
   const fail = [];
+  if (drive) {
+    // release the parking brake, hold the accelerator, steer a little, then look from each camera
+    await page.keyboard.press('Space');
+    await page.keyboard.down('KeyW');
+    await page.waitForTimeout(9000);
+    const t = await page.evaluate(() => ({ ...window.__rte.truck }));
+    await page.screenshot({ path: path.join(out, `${name}-chase.png`) });
+    await page.keyboard.up('KeyW');
+    console.log(`     drove: ${t.kmh.toFixed(1)} km/h in ${t.gear} at ${Math.round(t.rpm)} rpm, x=${t.x.toFixed(1)}`);
+    if (!(t.kmh > 10)) fail.push(`truck did not drive off (${t.kmh.toFixed(1)} km/h)`);
+    await page.keyboard.press('KeyC');
+    await page.waitForTimeout(1200);
+    await page.screenshot({ path: path.join(out, `${name}-cab.png`) });
+    // look across at the driver's side window and back over the shoulder
+    const box = await page.locator('#game-canvas').boundingBox();
+    await page.mouse.move(box.width / 2, box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.width / 2 - 350, box.height / 2, { steps: 4 });
+    await page.screenshot({ path: path.join(out, `${name}-cab-look.png`) });
+    await page.mouse.up();
+    await page.keyboard.press('KeyC');
+    await page.waitForTimeout(1200);
+    await page.screenshot({ path: path.join(out, `${name}-free.png`) });
+    // brake until stopped (holding on afterwards would engage automatic reverse)
+    await page.keyboard.down('KeyS');
+    const t0 = Date.now();
+    let b;
+    do {
+      await page.waitForTimeout(100);
+      b = await page.evaluate(() => ({ ...window.__rte.truck }));
+    } while (b.kmh > 1 && Date.now() - t0 < 8000);
+    await page.keyboard.up('KeyS');
+    console.log(`     braked: ${b.kmh.toFixed(1)} km/h in ${b.gear} after ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+    if (!(b.kmh < 3)) fail.push(`truck did not stop (${b.kmh.toFixed(1)} km/h)`);
+  }
+  await page.close();
   if (!(s.fps > 0)) fail.push('fps is 0');
   if (!(s.tick > 60)) fail.push('sim did not tick');
   if (errors.length) fail.push('page errors: ' + errors.join(' | '));
@@ -45,7 +80,7 @@ async function check(browser, query, name) {
   let failures = [];
   try {
     failures = failures.concat(await check(browser, '?nosw', 'auto'));
-    failures = failures.concat(await check(browser, '?nosw&webgl', 'webgl2'));
+    failures = failures.concat(await check(browser, '?nosw&webgl', 'webgl2', true));
   } finally {
     await browser.close();
     server.kill();

@@ -14,13 +14,5 @@ export const TRACK = {
   dash: 3,
   gap: 4.5,
   /** Size of the grass ground square, metres. */
-  ground: 2000,
-} as const;
-
-/** The pace car that laps the track so the loop and interpolation can be seen working. */
-export const PACE_CAR = {
-  /** km/h */
-  speed: 60,
-  /** Which lane it drives in, counted from the centre line (0 = inner lane). */
-  lane: 1,
+  ground: 10000,
 } as const;

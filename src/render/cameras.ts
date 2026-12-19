@@ -1,0 +1,130 @@
+// Camera rig: chase (behind the truck, swings with it), cab (driver's seat, right-hand drive)
+// and free (orbit). Drag looks around in chase and cab; the view drifts back to straight ahead
+// a moment after letting go. Scroll zooms the chase camera.
+import * as THREE from 'three/webgpu';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { SHELL_LAYER } from './truckmodel';
+
+export type CamMode = 'chase' | 'cab' | 'free';
+const MODES: CamMode[] = ['chase', 'cab', 'free'];
+
+export class CameraRig {
+  mode: CamMode = 'chase';
+  readonly camera: THREE.PerspectiveCamera;
+  private orbit: OrbitControls;
+  private yaw = 0; // look offset, radians
+  private pitch = 0;
+  private dist = 13;
+  private dragging = false;
+  private lastDrag = 0;
+  private chasePos = new THREE.Vector3();
+  private chaseLook = new THREE.Vector3();
+  private first = true;
+
+  constructor(dom: HTMLElement, aspect: number) {
+    this.camera = new THREE.PerspectiveCamera(60, aspect, 0.1, 6000);
+    this.camera.layers.enable(SHELL_LAYER);
+    this.orbit = new OrbitControls(this.camera, dom);
+    this.orbit.enableDamping = true;
+    this.orbit.maxPolarAngle = Math.PI * 0.48;
+    this.orbit.minDistance = 5;
+    this.orbit.maxDistance = 800;
+    this.orbit.enabled = false;
+
+    let px = 0, py = 0;
+    dom.addEventListener('pointerdown', (e) => {
+      if (this.mode === 'free') return;
+      this.dragging = true;
+      px = e.clientX; py = e.clientY;
+      dom.setPointerCapture(e.pointerId);
+    });
+    dom.addEventListener('pointermove', (e) => {
+      if (!this.dragging) return;
+      const k = this.mode === 'cab' ? 0.004 : 0.006;
+      this.yaw -= (e.clientX - px) * k;
+      this.pitch = Math.max(-0.6, Math.min(0.7, this.pitch - (e.clientY - py) * k * 0.7));
+      px = e.clientX; py = e.clientY;
+      this.lastDrag = performance.now();
+    });
+    const up = () => { this.dragging = false; this.lastDrag = performance.now(); };
+    dom.addEventListener('pointerup', up);
+    dom.addEventListener('pointercancel', up);
+    dom.addEventListener('wheel', (e) => {
+      if (this.mode !== 'chase') return;
+      this.dist = Math.max(7, Math.min(40, this.dist * (e.deltaY > 0 ? 1.1 : 0.9)));
+    }, { passive: true });
+  }
+
+  cycle(): CamMode {
+    this.mode = MODES[(MODES.indexOf(this.mode) + 1) % MODES.length];
+    this.yaw = 0;
+    this.pitch = 0;
+    this.orbit.enabled = this.mode === 'free';
+    this.first = true;
+    return this.mode;
+  }
+
+  resize(aspect: number): void {
+    this.camera.aspect = aspect;
+    this.camera.updateProjectionMatrix();
+  }
+
+  /** @param truck the truck's root object (world pose); @param eye driver's eye in body coords */
+  update(dt: number, truck: THREE.Object3D, eye: THREE.Vector3, speed: number): void {
+    // drift back to straight ahead 1.5 s after the last drag
+    if (!this.dragging && performance.now() - this.lastDrag > 1500) {
+      const k = 1 - Math.exp(-dt * 2.5);
+      this.yaw -= this.yaw * k;
+      this.pitch -= this.pitch * k;
+    }
+    const fwd = new THREE.Vector3(1, 0, 0).applyQuaternion(truck.quaternion);
+    const heading = Math.atan2(-fwd.z, fwd.x);
+
+    if (this.mode === 'cab') this.camera.layers.disable(SHELL_LAYER);
+    else this.camera.layers.enable(SHELL_LAYER);
+    if (this.mode === 'cab') {
+      this.camera.fov = 70;
+      const p = eye.clone().applyMatrix4(truck.matrixWorld);
+      this.camera.position.copy(p);
+      const look = new THREE.Euler(this.pitch - 0.08, this.yaw, 0, 'YXZ');
+      const q = new THREE.Quaternion().setFromEuler(look);
+      // camera looks down its -z; the truck faces +x: turn -90° about y first
+      const base = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -Math.PI / 2);
+      this.camera.quaternion.copy(truck.quaternion).multiply(base).multiply(q);
+    } else if (this.mode === 'chase') {
+      this.camera.fov = 60;
+      // sit behind the truck, a little higher and further back at speed
+      const d = this.dist * (1 + Math.min(0.25, Math.abs(speed) / 100));
+      const h = heading + Math.PI + this.yaw;
+      const elev = 0.32 + this.pitch * 0.6;
+      const target = truck.position.clone().add(new THREE.Vector3(0, 1.6, 0));
+      const want = target.clone().add(new THREE.Vector3(Math.cos(h) * Math.cos(elev) * d, Math.sin(elev) * d + 1.2, -Math.sin(h) * Math.cos(elev) * d));
+      want.y = Math.max(want.y, 0.8);
+      const lookAt = target.clone().add(fwd.clone().multiplyScalar(3));
+      if (this.first) { this.chasePos.copy(want); this.chaseLook.copy(lookAt); this.first = false; }
+      const k = 1 - Math.exp(-dt * 6);
+      this.chasePos.lerp(want, k);
+      this.chaseLook.lerp(lookAt, 1 - Math.exp(-dt * 10));
+      this.camera.position.copy(this.chasePos);
+      this.camera.lookAt(this.chaseLook);
+    } else {
+      this.camera.fov = 55;
+      if (this.first) {
+        this.orbit.target.copy(truck.position);
+        this.camera.position.copy(truck.position).add(new THREE.Vector3(-20, 12, 20));
+        this.first = false;
+      }
+      // keep orbiting the truck as it moves
+      const delta = truck.position.clone().sub(this.orbit.target);
+      this.orbit.target.add(delta);
+      this.camera.position.add(delta);
+      this.orbit.update();
+    }
+    this.camera.updateProjectionMatrix();
+  }
+
+  /** The point shadows should centre on. */
+  focus(truck: THREE.Object3D): THREE.Vector3 {
+    return truck.position;
+  }
+}

@@ -1,5 +1,5 @@
-// The M0 scene: sky, sun, grass, the oval test track with Indian-style markings, a
-// placeholder truck (the pace car), cones at the start line and trees for depth.
+// The test-track scene: sky, sun, grass, the oval with Indian-style markings, cones at the
+// start line and trees for depth.
 import * as THREE from 'three/webgpu';
 import { TRACK } from '../data/track';
 import { Rng } from '../sim/rng';
@@ -43,7 +43,6 @@ function noiseTexture(base: [number, number, number], spread: number, seed: numb
 export interface GameScene {
   scene: THREE.Scene;
   sun: THREE.DirectionalLight;
-  truck: THREE.Group;
 }
 
 export function buildScene(): GameScene {
@@ -59,6 +58,7 @@ export function buildScene(): GameScene {
   const sc = sun.shadow.camera;
   sc.left = -60; sc.right = 60; sc.top = 60; sc.bottom = -60; sc.near = 10; sc.far = 500;
   sun.shadow.bias = -0.0004;
+  sc.layers.enableAll(); // the cab shell (layer 1) keeps casting shadows when hidden from the cab camera
   scene.add(sun, sun.target);
 
   // grass
@@ -149,38 +149,5 @@ export function buildScene(): GameScene {
   trunks.castShadow = crowns.castShadow = true;
   scene.add(trunks, crowns);
 
-  const truck = buildPlaceholderTruck();
-  scene.add(truck);
-  return { scene, sun, truck };
-}
-
-/** A box truck in Indian colours: orange cab, blue cargo body. Replaced by real models in M1. */
-function buildPlaceholderTruck(): THREE.Group {
-  const g = new THREE.Group();
-  const mat = (color: number, rough = 0.55) => new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: 0.1 });
-  const box = (w: number, h: number, l: number, color: number, x: number, y: number) => {
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(l, h, w), mat(color));
-    mesh.position.set(x, y, 0);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    g.add(mesh);
-    return mesh;
-  };
-  // local axes: +x forward, y up, z right
-  box(2.4, 2.3, 2.0, 0xe8742a, 3.0, 1.95); // cab
-  box(2.3, 0.6, 1.9, 0x222222, 3.05, 2.55).scale.set(0.98, 0.5, 1.01); // windscreen band
-  box(2.5, 2.7, 6.4, 0x2f5fa8, -1.4, 2.25); // cargo body
-  box(2.2, 0.35, 9.0, 0x333333, 0.4, 0.75); // chassis
-  const wheelGeo = new THREE.CylinderGeometry(0.5, 0.5, 0.35, 20);
-  wheelGeo.rotateX(Math.PI / 2);
-  const wheelMat = mat(0x151515, 0.9);
-  for (const x of [3.2, -1.2, -2.6]) {
-    for (const z of [-1.05, 1.05]) {
-      const w = new THREE.Mesh(wheelGeo, wheelMat);
-      w.position.set(x, 0.5, z);
-      w.castShadow = true;
-      g.add(w);
-    }
-  }
-  return g;
+  return { scene, sun };
 }

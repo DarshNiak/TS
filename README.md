@@ -4,7 +4,7 @@ A browser truck-driving and logistics game set on Indian roads, starting in Navs
 Co-op is peer-to-peer (no game server), with Firebase for accounts and cloud saves.
 
 - Product requirements and build order: [RTE-Truck-Simulator-PRD.md](RTE-Truck-Simulator-PRD.md)
-- Current milestone: **M0 — Skeleton** (test track, fixed-step loop, WebGPU with WebGL2 fallback, PWA, GitHub Pages deploy)
+- Current milestone: **M1 — Drive a truck** (Rapier physics, a 4x2 tractor, engine/clutch/gearbox, keyboard, gamepad and wheel input, chase and cab cameras, engine sound). Done before it: M0 — Skeleton.
 - Play the latest build: https://darshniak.github.io/TS/
 
 ## Develop
@@ -18,18 +18,44 @@ npm run e2e        # after a build: Playwright smoke check, screenshots in tests
 ```
 
 Address options: `?webgl` forces the WebGL2 backend, `?webgpu` forces WebGPU (even on a
-software adapter), `?nosw` skips the service worker. In game: drag to orbit, scroll to zoom,
-**F** toggles following the pace truck.
+software adapter), `?nosw` skips the service worker.
+
+## Controls
+
+| Key | Action |
+|---|---|
+| W / ↑ | Accelerate (in reverse: brake) |
+| S / ↓ | Brake; hold at a standstill to select reverse (automatic) |
+| A D / ← → | Steer |
+| Space | Parking brake (on at the start: release it to drive) |
+| T | Gearbox: automatic → manual → manual with clutch pedal |
+| E / Q | Shift up / down |
+| 1–9, N, R | Select a gear (manual) |
+| Shift | Clutch pedal |
+| I | Engine on / off |
+| C | Camera: chase → cab → free |
+| Drag / scroll | Look around / zoom the chase camera |
+| Home | Reset the truck |
+| K | Set up a steering wheel and pedals |
+| M | Mute |
+| H | Show / hide the controls card |
+
+Gamepad (standard layout): left stick steers, RT / LT accelerate and brake, RB / LB shift,
+X parking brake, Y camera, B engine, Back gearbox mode. Steering wheels are calibrated once
+with **K** and remembered in the browser.
 
 ## Layout
 
 ```
 src/
   config.ts        version, sim rate
-  data/            tunable numbers (track, pace car)
-  sim/             deterministic simulation: fixed-step clock, seeded RNG, track maths, world state
-  render/          three.js renderer, scene, track geometry
-  ui/              HUD
+  data/            tunable numbers (track, truck specs)
+  sim/             deterministic simulation: fixed-step clock, seeded RNG, track maths,
+                   Rapier world, truck body, drivetrain (engine, clutch, gearbox), driver assists
+  input/           keyboard, gamepad and steering-wheel input
+  audio/           synthesised sound: audio bus, diesel engine voice
+  render/          three.js renderer, scene, track geometry, truck model, cameras
+  ui/              HUD, dashboard, controls card, wheel setup
 public/            PWA manifest, icon, service worker
 tests/             Vitest unit tests; e2e/ Playwright smoke check
 ```

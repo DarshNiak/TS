@@ -8,6 +8,8 @@ export interface HudStats {
   fps: number;
   frames: number;
   tick: number;
+  /** the player's truck, for the smoke check */
+  truck?: { speed: number; kmh: number; gear: string; rpm: number; x: number; z: number; camera: string };
 }
 
 declare global {
@@ -47,6 +49,6 @@ export class Hud {
 
   private draw(): void {
     const s = this.stats;
-    this.el.textContent = `RTE Truck Simulator · M0 · v${VERSION} · ${s.backend === 'webgpu' ? 'WebGPU' : 'WebGL2'} · ${s.fps} fps · tick ${s.tick}`;
+    this.el.textContent = `RTE Truck Simulator · M1 · v${VERSION} · ${s.backend === 'webgpu' ? 'WebGPU' : 'WebGL2'} · ${s.fps} fps · tick ${s.tick}`;
   }
 }
