@@ -1,0 +1,44 @@
+name: Test, build and deploy
+on:
+  push:
+    branches: [main, 'claude/**']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+  checks: write
+  pull-requests: write
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      # Deploys only once Firebase is set up: repository secret FIREBASE_SERVICE_ACCOUNT
+      # (service account JSON) and repository variable FIREBASE_PROJECT_ID.
+      # main -> live site; other branches -> a 7-day preview channel.
+      - name: Check Firebase setup
+        id: fb
+        env:
+          SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          PROJECT: ${{ vars.FIREBASE_PROJECT_ID }}
+        run: |
+          if [ -n "$SA" ] && [ -n "$PROJECT" ]; then echo "ready=true" >> "$GITHUB_OUTPUT"; else echo "Firebase not configured; skipping deploy"; fi
+      - name: Deploy to Firebase Hosting
+        if: steps.fb.outputs.ready == 'true' && github.event_name != 'pull_request'
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          repoToken: ${{ secrets.GITHUB_TOKEN }}
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          projectId: ${{ vars.FIREBASE_PROJECT_ID }}
+          channelId: ${{ github.ref == 'refs/heads/main' && 'live' || 'preview' }}
+          expires: 7d

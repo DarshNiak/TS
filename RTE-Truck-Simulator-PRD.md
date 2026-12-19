@@ -254,7 +254,7 @@ Each browser loads only the map tiles near its truck from the CDN. In co-op, eve
 | Layer | Recommended choice | Why |
 | --- | --- | --- |
 | Language | TypeScript, with Rust compiled to WebAssembly for heavy simulation | Matches this repo (TS); WASM gives speed close to native code |
-| Rendering | Babylon.js with its WebGPU engine, or a custom WebGPU renderer later | Ready WebGPU support and a WebGL2 fallback today |
+| Rendering | three.js `WebGPURenderer`, as in Rooftop Acres; WebGL2 backend when WebGPU is missing or software-only | One code path for both backends; shared know-how with Rooftop Acres |
 | Physics | Rapier (Rust, compiled to WASM) plus a custom tyre and drivetrain model | Fast, deterministic, works in the browser |
 | Threads | Web Workers and SharedArrayBuffer for physics, AI traffic and streaming | Keeps the main thread free for rendering |
 | Assets | glTF 2.0 with Meshopt, KTX2/Basis textures, map split into 1 km tiles | Small downloads that the GPU can use directly |
