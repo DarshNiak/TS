@@ -264,7 +264,7 @@ Each browser loads only the map tiles near its truck from the CDN. In co-op, eve
 | Voice | WebRTC audio per pair of players, signalled over the same room; push-to-talk CB radio | No voice server needed |
 | Accounts | Firebase Authentication with username and PIN, as in Rooftop Acres | Nothing extra to remember; works on any device |
 | Cloud data | Firestore: `companies/{id}` (gzipped save), `codes/{CODE}`, `users/{name}`, `admins/{name}`; access set in `firestore.rules` | Cloud saves and join-by-code with no backend code. One document holds at most 1 MiB, so big companies split trucks, drivers and contracts into subcollections |
-| Hosting | Game files on Firebase Hosting; map and asset tiles on Cloud Storage for Firebase behind its CDN | Static files only. GitHub Pages caps a site at about 1 GB, too small for the assets |
+| Hosting | GitHub Pages, as in Rooftop Acres: a workflow builds and pushes `dist/` to the `gh-pages` branch. Map and asset tiles move to Cloud Storage for Firebase behind its CDN before they near the ~1 GB Pages site limit | Static files only, free, no server of our own |
 | World pipeline | OpenStreetMap and terrain data into a custom road editor, then hand finishing | Speeds up building the map of India |
 
 ### Performance budgets (Medium preset)
@@ -310,7 +310,7 @@ The game is built in 16 milestones, M0 to M14 plus M8.5. Each one ends playable,
 
 | # | Milestone | Contents | “Done” means |
 | --- | --- | --- | --- |
-| M0 | Skeleton | Vite, TypeScript, Vitest; folder layout; fixed-step game loop; WebGPU renderer with WebGL2 fallback; flat test track; PWA basics; deploy to Firebase Hosting | Test track renders at 60 fps on the reference laptop; deployed |
+| M0 | Skeleton | Vite, TypeScript, Vitest; folder layout; fixed-step game loop; WebGPU renderer with WebGL2 fallback; flat test track; PWA basics; deploy to GitHub Pages | Test track renders at 60 fps on the reference laptop; deployed |
 | M1 | Drive a truck | Rapier physics in WASM; one 4x2 tractor; engine, clutch and gearbox (automatic and manual H); keyboard, gamepad and wheel input; cab and chase cameras; engine sound v1 | Drive, shift and brake smoothly on the test track; physics unit tests pass |
 | M2 | Trailers and cargo | Coupling; articulated trailer and jack-knifing; load mass changes handling; damage; top-down reversing camera; delivery bay | Couple a trailer, haul it and reverse it into a bay |
 | M3 | Navsari world | World pipeline (OpenStreetMap to road editor to 1 km tiles); Navsari town, Dandi road and NH48 to Surat and Hazira; tile streaming; signs in English, Hindi and Gujarati (map phase 0) | Drive Navsari to Surat at 80 km/h with no pop-in or stalls |

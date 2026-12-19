@@ -4,7 +4,8 @@ A browser truck-driving and logistics game set on Indian roads, starting in Navs
 Co-op is peer-to-peer (no game server), with Firebase for accounts and cloud saves.
 
 - Product requirements and build order: [RTE-Truck-Simulator-PRD.md](RTE-Truck-Simulator-PRD.md)
-- Current milestone: **M0 — Skeleton** (test track, fixed-step loop, WebGPU with WebGL2 fallback, PWA, deploy)
+- Current milestone: **M0 — Skeleton** (test track, fixed-step loop, WebGPU with WebGL2 fallback, PWA, GitHub Pages deploy)
+- Play the latest build: https://darshniak.github.io/TS/
 
 ## Develop
 
@@ -38,6 +39,7 @@ co-op player's copy stays identical.
 
 ## Deploy
 
-GitHub Actions tests and builds every push. It deploys to Firebase Hosting once the repository
-has the secret `FIREBASE_SERVICE_ACCOUNT` (a service-account JSON key) and the variable
-`FIREBASE_PROJECT_ID`: `main` goes live, other branches get a 7-day preview channel.
+Same as Rooftop Acres: every push to `main` (or the current `claude/` working branch) runs the
+tests, builds, and force-pushes `dist/` to the `gh-pages` branch, which GitHub Pages serves at
+https://darshniak.github.io/TS/. The build uses relative paths (`base: './'`), so it works from
+that sub-path.
