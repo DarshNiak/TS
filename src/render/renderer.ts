@@ -10,6 +10,14 @@ export type Backend = 'webgpu' | 'webgl2';
 
 const FALLBACK_KEY = 'rte.forceWebGL';
 
+// sessionStorage can be missing or throw (sandboxed frames, privacy modes)
+function remembered(): boolean {
+  try { return !!sessionStorage.getItem(FALLBACK_KEY); } catch { return false; }
+}
+function remember(): boolean {
+  try { sessionStorage.setItem(FALLBACK_KEY, '1'); return true; } catch { return false; }
+}
+
 /** Pure: should this adapter be used, given what it reports about itself? */
 export function adapterIsHardware(info: { isFallbackAdapter?: boolean; architecture?: string; vendor?: string; description?: string } | undefined): boolean {
   if (!info) return true; // older browsers report nothing; trust them
@@ -32,7 +40,7 @@ async function webgpuUsable(): Promise<boolean> {
 export async function chooseBackend(params: URLSearchParams): Promise<Backend> {
   if (params.has('webgl')) return 'webgl2';
   if (params.has('webgpu')) return 'webgpu';
-  if (sessionStorage.getItem(FALLBACK_KEY)) return 'webgl2';
+  if (remembered() || params.has('fallback')) return 'webgl2';
   return (await webgpuUsable()) ? 'webgpu' : 'webgl2';
 }
 
@@ -63,8 +71,14 @@ export function watchWebGPU(params: URLSearchParams, ms = 6000): void {
     const name = (reason as { name?: string })?.name ?? '';
     const msg = String((reason as { message?: string })?.message ?? reason);
     if (name === 'OperationError' || name === 'GPUPipelineError' || /webgpu|popErrorScope|device (was )?lost/i.test(msg)) {
-      sessionStorage.setItem(FALLBACK_KEY, '1');
-      location.reload();
+      if (remember()) {
+        location.reload();
+      } else {
+        // can't remember across a reload: reload with a flag in the address instead
+        const u = new URL(location.href);
+        u.searchParams.set('fallback', '1');
+        location.replace(u.toString());
+      }
     }
   };
   window.addEventListener('unhandledrejection', (e) => onError(e.reason));
