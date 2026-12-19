@@ -41,7 +41,8 @@ software adapter), `?nosw` skips the service worker.
 | H | Show / hide the controls card |
 
 Phones and tablets (hold sideways): on-screen steering wheel (slide your thumb left or right),
-GAS and BRAKE pedals, buttons for parking brake, camera, gearbox, engine, reset, mute, help and
+GAS and BRAKE pedals, optional tilt steering (tap **TILT**, turn the phone like a wheel; a
+quick tap on the on-screen wheel sets straight ahead), buttons for parking brake, camera, gearbox, engine, reset, mute, help and
 full screen; + and − shift buttons appear in manual. Drag to look around, pinch to zoom. Phones
 get a lighter graphics preset (`?hq` forces full quality, `?lq` the light one, `?touch` shows
 the touch controls on a desktop). Add it to the home screen to play full screen in landscape.

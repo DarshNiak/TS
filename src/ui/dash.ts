@@ -34,7 +34,7 @@ export class Dash {
     this.help.innerHTML = `<h2>Controls</h2>
       <div class="touchhelp">
       <p>Hold <b>GAS</b> to drive and <b>BRAKE</b> to slow down. Keep holding BRAKE at a stop to reverse.</p>
-      <p>Slide your thumb left or right on the wheel to steer.</p>
+      <p>Slide your thumb left or right on the wheel to steer, or tap <b>TILT</b> and turn the phone like a steering wheel (tap the on-screen wheel to set straight ahead).</p>
       <p>Buttons: <b>P</b> parking brake, 🎥 camera, <b>A/M</b> gearbox (manual shows + and −), 🔑 engine, ↺ reset, ? this card.</p>
       <p>Drag the view to look around; pinch to zoom.</p>
       <p>Tap <b>P</b> to release the parking brake and drive off.</p>

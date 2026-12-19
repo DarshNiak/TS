@@ -62,10 +62,12 @@ export interface TouchState {
   steer: number;
   accel: boolean;
   brake: boolean;
+  /** tilt steering −1..1 when switched on, else null */
+  tilt: number | null;
 }
 
 export class Input {
-  readonly touch: TouchState = { steering: false, steer: 0, accel: false, brake: false };
+  readonly touch: TouchState = { steering: false, steer: 0, accel: false, brake: false, tilt: null };
   private tAccel = 0;
   private tBrake = 0;
   private keys = new Set<string>();
@@ -124,6 +126,8 @@ export class Input {
     brake = Math.max(brake, this.tBrake);
     // a thumb on glass is coarse: let the assist ease it and narrow it with speed, like keys
     if (t.steering) { steer = t.steer; analog = false; }
+    // tilt is a real analog wheel; a thumb on the on-screen wheel overrides it
+    else if (t.tilt !== null && this.lastDevice !== 'wheel' && this.lastDevice !== 'gamepad') { steer = t.tilt; analog = true; }
     if (t.steering || t.accel || t.brake) this.lastDevice = 'touch';
 
     const pads = typeof navigator !== 'undefined' && navigator.getGamepads ? navigator.getGamepads() : [];

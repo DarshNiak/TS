@@ -56,6 +56,12 @@ body.touch #app { touch-action: none; }
 }
 #touch button.on { background: rgba(255, 255, 255, 0.35); }
 #touch button.lit { background: #b8860b; }
+#touch button[data-a='tilt'] { font-size: 11px; letter-spacing: 0.04em; }
+#touch button.refused { background: #b33; }
+#touch .toast {
+  position: absolute; left: 50%; top: 60px; transform: translateX(-50%); max-width: min(420px, 80vw); padding: 8px 12px;
+  border-radius: 10px; background: rgba(160, 40, 40, 0.92); font-size: 13px; pointer-events: none;
+}
 #touch .wheel {
   position: absolute; left: max(16px, env(safe-area-inset-left)); bottom: max(16px, env(safe-area-inset-bottom));
   width: 34vh; height: 34vh; max-width: 190px; max-height: 190px; min-width: 120px; min-height: 120px;

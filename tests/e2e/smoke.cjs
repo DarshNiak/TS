@@ -76,7 +76,8 @@ async function check(browser, query, name, drive) {
 // Phone: emulated Pixel 7 held sideways, driven with real multi-touch events (one thumb on the
 // accelerator, the other dragging the wheel), plus a portrait screenshot for the rotate hint.
 async function phone(browser) {
-  const ctx = await browser.newContext({ ...devices['Pixel 7 landscape'] });
+  // sensors granted, as Android Chrome does by default (iOS asks on the TILT tap)
+  const ctx = await browser.newContext({ ...devices['Pixel 7 landscape'], permissions: ['accelerometer', 'gyroscope', 'magnetometer'] });
   const page = await ctx.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e)));
@@ -104,6 +105,29 @@ async function phone(browser) {
   console.log(`     phone: ${straight.kmh.toFixed(1)} km/h, heading ${straight.heading.toFixed(2)} → ${turned.heading.toFixed(2)} after steering left`);
   if (!(straight.kmh > 10)) fail.push(`phone: truck did not drive off (${straight.kmh.toFixed(1)} km/h)`);
   if (!(turned.heading - straight.heading > 0.15)) fail.push('phone: wheel did not steer left');
+  // tilt steering: switch it on, hold the phone level, then turn it 15° left with the gas held
+  await page.locator('#touch [data-a="reset"]').tap();
+  await page.locator('#touch [data-a="tilt"]').click();
+  const orient = (turnDeg) => page.evaluate((t) => {
+    // beta/gamma of a phone held upright and turned t degrees anticlockwise, for the current screen angle
+    const a = (screen.orientation && screen.orientation.angle) || 0, D = Math.PI / 180;
+    const sx = Math.sin(t * D), sy = Math.cos(t * D);
+    const [rx, ry, tx, ty] = [[1, 0, 0, 1], [0, -1, 1, 0], [-1, 0, 0, -1], [0, 1, -1, 0]][Math.round(a / 90) % 4];
+    const ux = sx * rx + sy * tx, uy = sx * ry + sy * ty; // screen → device
+    const beta = Math.asin(uy) / D, gamma = Math.atan2(-ux, 1e-9) / D;
+    window.dispatchEvent(new DeviceOrientationEvent('deviceorientation', { alpha: 0, beta, gamma }));
+  }, turnDeg);
+  for (let i = 0; i < 3; i++) { await orient(0); await page.waitForTimeout(50); }
+  await touch('touchStart', [{ ...gas, id: 1 }]);
+  await page.waitForTimeout(4000);
+  const tiltStart = await page.evaluate(() => ({ ...window.__rte.truck }));
+  for (let i = 0; i < 40; i++) { await orient(15); await page.waitForTimeout(50); }
+  const tiltEnd = await page.evaluate(() => ({ ...window.__rte.truck }));
+  await touch('touchEnd', []);
+  const tiltOn = await page.locator('#touch [data-a="tilt"].lit').count();
+  console.log(`     tilt: on=${tiltOn === 1}, heading ${tiltStart.heading.toFixed(2)} → ${tiltEnd.heading.toFixed(2)} with the phone turned 15° left`);
+  if (tiltOn !== 1) fail.push('phone: tilt did not switch on');
+  if (!(tiltEnd.heading - tiltStart.heading > 0.1)) fail.push('phone: tilt did not steer left');
   await page.setViewportSize({ width: 412, height: 839 });
   await page.waitForTimeout(800);
   await page.screenshot({ path: path.join(out, 'phone-portrait.png') });
