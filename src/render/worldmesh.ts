@@ -19,7 +19,7 @@ const GROUND_COLOURS: [number, number, number][] = [
   [0.62, 0.55, 0.34], // dry crop / stubble
   [0.84, 0.78, 0.6], // sand
   [0.52, 0.43, 0.31], // dirt verge
-  [0.58, 0.52, 0.42], // town ground
+  [0.47, 0.43, 0.37], // town ground: trodden earth and dust
   [0.6, 0.6, 0.58], // concrete
   [0.42, 0.36, 0.28], // river mud
   [0.27, 0.4, 0.19], // orchard floor
@@ -27,6 +27,7 @@ const GROUND_COLOURS: [number, number, number][] = [
 ];
 
 const BUILDING_COLOURS = [0xf1e9d8, 0xe8d3b0, 0xd9e3e8, 0xf2d7c4, 0xc9d8b8, 0xe9c9a0, 0xf4f1ea, 0xd8c0d8, 0xb8d0e0, 0xe0b8a0].map((c) => new THREE.Color(c));
+const WHITE = new THREE.Color(1, 1, 1);
 const SHED_COLOURS = [0xb8bcc0, 0x8fa3b8, 0xc9c2b0, 0x9aa89a].map((c) => new THREE.Color(c));
 const TOWER_COLOURS = [0xdfe6ea, 0xc8d6e0, 0xeae2d4, 0xd4dcd8].map((c) => new THREE.Color(c));
 const CONTAINER_COLOURS = [0x8a2b2b, 0x1f4e8c, 0x1f7a73, 0xd8742a, 0x7d7d7d, 0x2f6b34, 0xe8e4da, 0xd8b028].map((c) => new THREE.Color(c));
@@ -64,6 +65,80 @@ function medianTexture(): THREE.CanvasTexture {
   g.fillStyle = '#5f7a3c'; g.fillRect(0, 0, 64, 8);
   g.fillStyle = '#e8c23a'; g.fillRect(0, 0, 5, 8); g.fillRect(59, 0, 5, 8);
   const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+/** Shopfronts, a 4×4 atlas: a painted signboard over a shop that is open (goods inside) or shuttered. */
+const SHOP_WORDS: [string, string][] = [
+  ['KIRANA STORE', 'किराना स्टोर'], ['MEDICAL', 'મેડિકલ સ્ટોર'], ['HARDWARE', 'हार्डवेयर'], ['SWEETS', 'મીઠાઈ ઘર'],
+  ['TEA STALL', 'चाय'], ['MOBILE', 'મોબાઈલ રિપેર'], ['TAILOR', 'दर्ज़ी'], ['AUTO PARTS', 'ઓટો પાર્ટ્સ'],
+  ['CLOTH', 'कपड़ा भंडार'], ['BHOJANALAY', 'ભોજનાલય'], ['FRESH JUICE', 'जूस सेंटर'], ['TYRE WORKS', 'ટાયર વર્ક્સ'],
+  ['ELECTRICALS', 'इलेक्ट्रिकल्स'], ['BAKERY', 'બેકરી'], ['JEWELLERS', 'ज्वैलर्स'], ['PHOTO COPY', 'ફોટો કોપી'],
+];
+function shopTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 1024; c.height = 1024;
+  const g = c.getContext('2d')!;
+  const boards = ['#c0392b', '#1f5f99', '#f1c40f', '#27ae60', '#8e44ad', '#e67e22', '#ffffff', '#16a085'];
+  for (let k = 0; k < 16; k++) {
+    const x = (k % 4) * 256, y = Math.floor(k / 4) * 256;
+    // cell k sits at v = floor(k/4)/4 from the bottom: canvas rows run from the top
+    const top = 1024 - y - 256;
+    g.fillStyle = '#d9d2c3'; g.fillRect(x, top, 256, 256);
+    const board = boards[(k * 5) % boards.length];
+    g.fillStyle = board; g.fillRect(x + 4, top + 6, 248, 64);
+    g.fillStyle = board === '#ffffff' || board === '#f1c40f' ? '#1d1d1d' : '#ffffff';
+    g.textAlign = 'center';
+    g.font = '700 26px "RTE Sign", system-ui, sans-serif';
+    g.fillText(SHOP_WORDS[k][0], x + 128, top + 34);
+    g.font = '600 22px "RTE Sign", system-ui, sans-serif';
+    g.fillText(SHOP_WORDS[k][1], x + 128, top + 62);
+    if (k % 3 === 2) {
+      // shutter down: grey ribs
+      for (let r = 0; r < 180; r += 6) { g.fillStyle = r % 12 ? '#9aa0a4' : '#80868a'; g.fillRect(x + 10, top + 74 + r, 236, 6); }
+    } else {
+      // open: a dark interior, shelves of goods, a counter
+      g.fillStyle = '#2b2620'; g.fillRect(x + 10, top + 74, 236, 182);
+      for (let r = 0; r < 4; r++) for (let i = 0; i < 18; i++) {
+        g.fillStyle = `hsl(${(k * 47 + i * 29 + r * 61) % 360}, 30%, ${30 + ((i + r) % 3) * 8}%)`;
+        g.fillRect(x + 16 + i * 13, top + 84 + r * 30, 10, 20);
+      }
+      g.fillStyle = '#6b4a2b'; g.fillRect(x + 10, top + 210, 236, 46);
+    }
+    g.fillStyle = '#5a5650'; g.fillRect(x, top + 70, 256, 4);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
+  return t;
+}
+
+/** Corrugated metal sheeting (u, v in 2 m units). */
+function sheetTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 64; c.height = 64;
+  const g = c.getContext('2d')!;
+  for (let i = 0; i < 64; i += 4) { g.fillStyle = i % 8 ? '#e6e6e6' : '#b9b9b9'; g.fillRect(i, 0, 4, 64); }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+/** Concrete paver blocks for footpaths (u along the street in 2 m units). */
+function paverTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 128; c.height = 64;
+  const g = c.getContext('2d')!;
+  g.fillStyle = '#8f8b84'; g.fillRect(0, 0, 128, 64);
+  for (let r = 0; r < 4; r++) for (let i = 0; i < 9; i++) {
+    const sh = 150 + ((i * 7 + r * 13) % 5) * 9;
+    g.fillStyle = `rgb(${sh},${sh - 6},${sh - 14})`;
+    g.fillRect(i * 16 + (r % 2) * 8 - 8 + 1, r * 16 + 1, 14, 14);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.colorSpace = THREE.SRGBColorSpace;
   return t;
 }
@@ -117,6 +192,8 @@ export class WorldView implements TileView {
   private octa = new THREE.OctahedronGeometry(1, 0);
   private tank = new THREE.CylinderGeometry(0.6, 0.6, 1.2, 10).translate(0, 0.6, 0);
   private pole = new THREE.CylinderGeometry(0.06, 0.06, 1, 6).translate(0, 0.5, 0);
+  private poleGeo = new THREE.CylinderGeometry(0.09, 0.14, 8.6, 6).translate(0, 4.3, 0);
+  private armGeo = new THREE.BoxGeometry(0.12, 0.12, 1.9);
   /** share of trees drawn (low graphics preset draws fewer) */
   constructor(private scene: THREE.Scene, private treeShare = 1, private terrainStride = 1) {
     const asphalt = noiseTexture([66, 66, 70], 0.22, 31);
@@ -144,6 +221,11 @@ export class WorldView implements TileView {
       signBack: new THREE.MeshStandardMaterial({ color: 0x8a8f94, roughness: 0.6 }),
       post: new THREE.MeshStandardMaterial({ color: 0x9aa0a6, roughness: 0.5, metalness: 0.4 }),
       ballast: new THREE.MeshStandardMaterial({ map: sleeperTexture(), roughness: 1 }),
+      shops: new THREE.MeshStandardMaterial({ map: shopTexture(), roughness: 0.8 }),
+      sheet: new THREE.MeshStandardMaterial({ vertexColors: true, map: sheetTexture(), roughness: 0.55, metalness: 0.35 }),
+      walk: new THREE.MeshStandardMaterial({ map: paverTexture(), roughness: 0.95, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }),
+      pole: new THREE.MeshStandardMaterial({ color: 0x9c9a94, roughness: 0.9 }),
+      wire: new THREE.LineBasicMaterial({ color: 0x2a2a2a }),
       rail: new THREE.MeshStandardMaterial({ color: 0x8a8580, roughness: 0.35, metalness: 0.8 }),
     };
     this.water = new THREE.Mesh(
@@ -179,8 +261,10 @@ export class WorldView implements TileView {
     add(rv.white, this.mats.white);
     add(rv.yellow, this.mats.yellow);
     add(rv.concrete, this.mats.concrete, true);
+    add(rv.walk, this.mats.walk);
     this.buildings(t, root);
     this.railway(t, root);
+    this.powerLines(t, root);
     this.plantTrees(t, root);
     this.boxes(t.boxes, root);
     for (const s of t.signs) root.add(this.sign(s));
@@ -199,7 +283,7 @@ export class WorldView implements TileView {
   }
 
   private shared(g: THREE.BufferGeometry): boolean {
-    return g === this.unitBox || g === this.octa || g === this.tank || g === this.pole || Object.values(this.trees).includes(g);
+    return g === this.unitBox || g === this.octa || g === this.tank || g === this.pole || g === this.poleGeo || g === this.armGeo || Object.values(this.trees).includes(g);
   }
 
   private terrain(t: TileData): THREE.Mesh {
@@ -245,7 +329,7 @@ export class WorldView implements TileView {
   private buildings(t: TileData, root: THREE.Group): void {
     const b = t.fill?.length ? [...t.buildings, ...t.fill] : t.buildings;
     if (!b.length) return;
-    const pos: number[] = [], uv: number[] = [], col: number[] = [], idxF: number[] = [], idxR: number[] = [];
+    const pos: number[] = [], uv: number[] = [], col: number[] = [], idxF: number[] = [], idxR: number[] = [], idxS: number[] = [], idxM: number[] = [];
     const tanks: THREE.Matrix4[] = [];
     const quad = (pts: number[][], uvs: number[][], c: THREE.Color, into: number[], shade = 1) => {
       const base = pos.length / 3;
@@ -263,10 +347,29 @@ export class WorldView implements TileView {
       const sides: [number, number, number, number, number][] = [
         [-hw, hd, hw, hd, w], [hw, hd, hw, -hd, d], [hw, -hd, -hw, -hd, w], [-hw, -hd, -hw, hd, d],
       ];
-      for (const [u0, v0, u1, v1, len] of sides) {
-        const bays = Math.max(1, Math.round(len / 4)), floors = Math.max(1, Math.round((hh - 0.7) / 3.1));
+      const floors = Math.max(1, Math.round((hh - 0.7) / 3.1));
+      sides.forEach(([u0, v0, u1, v1, len], si) => {
+        const bays = Math.max(1, Math.round(len / 4));
+        if (style === 2) {
+          // sheds: corrugated sheet walls
+          quad([P(u0, v0, base), P(u1, v1, base), P(u1, v1, y1), P(u0, v0, y1)], [[0, 0], [len / 2, 0], [len / 2, hh / 2], [0, hh / 2]], c, idxM);
+          return;
+        }
+        if (style === 1 && si % 2 === 0) {
+          // shops: a row of shopfronts with signboards on the ground floor, flats above
+          const top = y0 + 3.4;
+          for (let bi = 0; bi < bays; bi++) {
+            const t0 = bi / bays, t1 = (bi + 1) / bays;
+            const ua = u0 + (u1 - u0) * t0, ub = u0 + (u1 - u0) * t1, va = v0 + (v1 - v0) * t0, vb = v0 + (v1 - v0) * t1;
+            const cell = Math.floor(hash1(k * 7 + si * 13 + bi) * 16);
+            const cu = (cell % 4) / 4, cv = Math.floor(cell / 4) / 4;
+            quad([P(ua, va, base), P(ub, vb, base), P(ub, vb, top), P(ua, va, top)], [[cu, cv], [cu + 0.25, cv], [cu + 0.25, cv + 0.25], [cu, cv + 0.25]], WHITE, idxS);
+          }
+          if (y1 > top + 0.5) quad([P(u0, v0, top), P(u1, v1, top), P(u1, v1, y1), P(u0, v0, y1)], [[0, 0], [bays, 0], [bays, Math.max(1, floors - 1)], [0, Math.max(1, floors - 1)]], c, idxF);
+          return;
+        }
         quad([P(u0, v0, base), P(u1, v1, base), P(u1, v1, y1), P(u0, v0, y1)], [[0, 0], [bays, 0], [bays, floors], [0, floors]], c, idxF);
-      }
+      });
       quad([P(-hw, hd, y1), P(hw, hd, y1), P(hw, -hd, y1), P(-hw, -hd, y1)], [[0, 0], [1, 0], [1, 1], [0, 1]], c, idxR, 0.72);
       if (style !== 2 && hash1(k + 11) < 0.65) {
         const m = new THREE.Matrix4().makeTranslation(...(P(hw * 0.5, -hd * 0.4, y1) as [number, number, number]));
@@ -277,11 +380,13 @@ export class WorldView implements TileView {
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
     g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-    g.setIndex([...idxF, ...idxR]);
+    g.setIndex([...idxF, ...idxR, ...idxS, ...idxM]);
     g.addGroup(0, idxF.length, 0);
     g.addGroup(idxF.length, idxR.length, 1);
+    g.addGroup(idxF.length + idxR.length, idxS.length, 2);
+    g.addGroup(idxF.length + idxR.length + idxS.length, idxM.length, 3);
     g.computeVertexNormals();
-    const mesh = new THREE.Mesh(g, [this.mats.facade, this.mats.roof]);
+    const mesh = new THREE.Mesh(g, [this.mats.facade, this.mats.roof, this.mats.shops, this.mats.sheet]);
     mesh.castShadow = mesh.receiveShadow = true;
     root.add(mesh);
     if (tanks.length) {
@@ -320,6 +425,46 @@ export class WorldView implements TileView {
     make(T.palmCrown, this.mats.palm, kinds[1], false);
     make(T.orchardTrunk, this.mats.trunk, kinds[2], false);
     make(T.orchardCrown, this.mats.leaves, kinds[2], true);
+  }
+
+  /** Overhead power lines: concrete poles with a cross-arm, three sagging wires between them. */
+  private powerLines(t: TileData, root: THREE.Group): void {
+    if (!t.wires?.length) return;
+    const poles: THREE.Matrix4[] = [], arms: THREE.Matrix4[] = [];
+    const wire: number[] = [];
+    const q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), one = new THREE.Vector3(1, 1, 1);
+    for (const line of t.wires) {
+      const n = line.length / 3;
+      const P = (k: number) => new THREE.Vector3(line[k * 3], line[k * 3 + 1], line[k * 3 + 2]);
+      const tops: THREE.Vector3[][] = [];
+      for (let k = 0; k < n; k++) {
+        const a = P(Math.max(0, k - 1)), b = P(Math.min(n - 1, k + 1)), p = P(k);
+        const yaw = Math.atan2(-(b.z - a.z), b.x - a.x);
+        q.setFromAxisAngle(up, yaw);
+        poles.push(new THREE.Matrix4().compose(p, q, one));
+        arms.push(new THREE.Matrix4().compose(new THREE.Vector3(p.x, p.y + 8.1, p.z), q, one));
+        // the arm runs across the line: offsets along the line's left
+        const lx = -Math.sin(yaw), lz = -Math.cos(yaw);
+        tops.push([-0.75, 0, 0.75].map((o) => new THREE.Vector3(p.x + lx * o, p.y + 8.2 + (o === 0 ? 0.25 : 0), p.z + lz * o)));
+      }
+      for (let k = 0; k < n - 1; k++) for (let c = 0; c < 3; c++) {
+        const a = tops[k][c], b = tops[k + 1][c];
+        const seg = 4;
+        for (let j = 0; j < seg; j++) {
+          const t0 = j / seg, t1 = (j + 1) / seg;
+          const sag = (t: number) => 0.5 * 4 * t * (1 - t);
+          wire.push(a.x + (b.x - a.x) * t0, a.y + (b.y - a.y) * t0 - sag(t0), a.z + (b.z - a.z) * t0, a.x + (b.x - a.x) * t1, a.y + (b.y - a.y) * t1 - sag(t1), a.z + (b.z - a.z) * t1);
+        }
+      }
+    }
+    const pm = new THREE.InstancedMesh(this.poleGeo, this.mats.pole, poles.length);
+    poles.forEach((m, i) => pm.setMatrixAt(i, m));
+    pm.castShadow = true;
+    const am = new THREE.InstancedMesh(this.armGeo, this.mats.pole, arms.length);
+    arms.forEach((m, i) => am.setMatrixAt(i, m));
+    const wg = new THREE.BufferGeometry();
+    wg.setAttribute('position', new THREE.Float32BufferAttribute(wire, 3));
+    root.add(pm, am, new THREE.LineSegments(wg, this.mats.wire));
   }
 
   /** Railway: a ballast bed with sleepers' colour and two steel rails (1676 mm broad gauge). */

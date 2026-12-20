@@ -34,11 +34,11 @@ describe('world pipeline', () => {
   });
 
   it('is built from the real map: thousands of roads, the big rivers bridged', () => {
-    expect(w.roads.length).toBeGreaterThan(5000);
-    expect(w.nodes.filter((n) => n.arms.length >= 3).length).toBeGreaterThan(3000);
+    expect(w.roads.length).toBeGreaterThan(3000);
+    expect(w.nodes.filter((n) => n.arms.length >= 3).length).toBeGreaterThan(1800);
     const km = (cls: string) => w.roads.filter((r) => r.cls === cls).reduce((a, r) => a + r.s[r.s.length - 1], 0) / 1000;
     expect(km('nh')).toBeGreaterThan(50);
-    expect(km('lane')).toBeGreaterThan(50);
+    expect(km('lane')).toBeGreaterThan(25);
     // NH 48 crosses the Purna, the Ambika and the Mindhola on bridges
     const nh48 = w.roads.filter((r) => r.ref === 'NH 48');
     expect(nh48.reduce((a, r) => a + r.bridges.length, 0)).toBeGreaterThanOrEqual(3);

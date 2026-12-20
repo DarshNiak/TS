@@ -112,11 +112,13 @@ export interface RoadVisual {
   yellow: Mesh;
   /** bridge deck sides and piers */
   concrete: Mesh;
+  /** footpaths: paver tops and kerb faces (drawn over the verge in built-up streets) */
+  walk: Mesh;
 }
 
 /** Everything the renderer draws for the roads of one tile. */
 export function roadVisual(pieces: RoadPiece[], discs: Disc[]): RoadVisual {
-  const v: RoadVisual = { asphalt: empty(), verge: empty(), median: empty(), white: empty(), yellow: empty(), concrete: empty() };
+  const v: RoadVisual = { asphalt: empty(), verge: empty(), median: empty(), white: empty(), yellow: empty(), concrete: empty(), walk: empty() };
   for (const piece of pieces) {
     const prof = PROFILES[piece.cls];
     const H = prof.half;
@@ -151,6 +153,12 @@ export function roadVisual(pieces: RoadPiece[], discs: Disc[]): RoadVisual {
       line(-prof.laneW + 0.05, 0.15, v.white, false);
     }
     for (const [a, b] of piece.bridges) bridgeSides(piece, a, b, H, v.concrete);
+    for (const [a, b] of piece.walk ?? []) {
+      const sub = { ...piece, p: piece.p.slice(a * 3, (b + 1) * 3), s0: piece.s0 + a * 4 };
+      // kerb face, then a paved footpath that covers the verge (its outer edge meets the ground)
+      strip(sub, () => [[H + VERGE + 0.4, -UNDER], [H + VERGE + 0.4, 0.15], [H + 0.02, 0.15], [H, 0.005]], v.walk, 1 / 2);
+      strip(sub, () => [[-H, 0.005], [-H - 0.02, 0.15], [-H - VERGE - 0.4, 0.15], [-H - VERGE - 0.4, -UNDER]], v.walk, 1 / 2);
+    }
   }
   for (const d of discs) { disc(d, v.asphalt, false, 0.008); disc({ ...d }, v.verge, true, -0.001); }
   return v;

@@ -249,6 +249,13 @@ def samples(g, step):
     return pts, dirs
 
 
+def room(ha, hb):
+    """game metres to keep between two parallel roads' paving: a row of buildings each side of
+    a town street, less between main roads (their frontage is set back on the far side)"""
+    small = (ha <= HALF['town']) + (hb <= HALF['town'])
+    return {0: 1.5, 1: 12.0, 2: 20.0}[small]
+
+
 def prune_parallel(chains):
     """
     Trim roads where they would run on top of a kept one in the game (parallel and closer than
@@ -271,7 +278,7 @@ def prune_parallel(chains):
             for ix in range(gx - 3, gx + 4):
                 for iz in range(gz - 3, gz + 4):
                     for (px, pz, pdx, pdz, ph, na, nb) in grid.get((ix, iz), ()):
-                        T = (hc + ph + 1.5) / SCALE
+                        T = (hc + ph + room(hc, ph)) / SCALE
                         if abs(dx * pdx + dz * pdz) < 0.75 or abs((x - px) * pdx + (z - pz) * pdz) > step:
                             continue  # not beside it: crossing, or the road carries on ahead
                         if abs((x - px) * pdz - (z - pz) * pdx) > T:
