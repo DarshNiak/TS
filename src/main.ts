@@ -2,7 +2,6 @@
 // fixed-step loop, cameras, audio, HUD and offline support.
 import * as THREE from 'three/webgpu';
 import { SIM_HZ } from './config';
-import { SARATHI } from './data/trucks';
 import { initAudio, ctx, toggleMute, settings } from './audio/core';
 import { EngineVoice } from './audio/engine';
 import { coupleClunk, deliveredChime, impactThud, jackknifeBang, refuse, uncoupleClunk } from './audio/sfx';
@@ -23,6 +22,7 @@ import { initPhysics } from './sim/physics';
 import { Session, type GameEvent, type SessionCommand } from './sim/session';
 import type { Pose } from './sim/truck';
 import { Dash } from './ui/dash';
+import { chosenTruck, Garage } from './ui/garage';
 import { Hud } from './ui/hud';
 import { JobPanel } from './ui/jobpanel';
 import { TouchControls } from './ui/touch';
@@ -95,7 +95,9 @@ async function boot(): Promise<void> {
   }
   const { scene, sun } = onMap ? buildSky(quality, low ? 1100 : 1700) : buildScene(quality);
   const hud = new Hud(host, backend);
-  const dash = new Dash(host, SARATHI);
+  // which truck: ?truck=<id>, else the one picked in the garage (G / 🚚)
+  const SPEC = chosenTruck(params);
+  const dash = new Dash(host, SPEC);
   const input = new Input();
   const wheelSetup = new WheelSetup(host, input);
   let touchUi: TouchControls | null = null;
@@ -111,7 +113,7 @@ async function boot(): Promise<void> {
   // a touchscreen laptop: show the touch controls once the screen is touched
   window.addEventListener('touchstart', enableTouch, { once: true, passive: true });
 
-  const session = new Session(SARATHI, DT, 0, onMap);
+  const session = new Session(SPEC, DT, 0, onMap);
   const { truck, assist } = session;
   // ?debug: the session on window, for poking at it from the console or a test script
   if (params.has('debug')) (window as unknown as { __session: Session }).__session = session;
@@ -156,8 +158,9 @@ async function boot(): Promise<void> {
     return true;
   };
   if (params.has('debug')) Object.assign(window, { __teleport: teleport, __autopilot: autoDrive, __stream: stream, __graph: graph });
-  const model = buildTruck(SARATHI);
+  const model = buildTruck(SPEC);
   scene.add(model.root);
+  const garage = new Garage(host, SPEC);
   buildYard(scene);
   // ?spawn=surat: start somewhere else on the map
   const spawn = params.get('spawn');
@@ -173,10 +176,11 @@ async function boot(): Promise<void> {
   let trailerJob = -1;
   const syncTrailerModel = () => {
     if (trailerJob === session.job.n) return;
-    if (trailerModel) { scene.remove(trailerModel.root); trailerModel.dispose(); }
+    if (trailerModel) { scene.remove(trailerModel.root); trailerModel.dispose(); trailerModel = null; }
+    trailerJob = session.job.n;
+    if (!session.trailer) return;
     trailerModel = buildTrailer(session.trailer.spec, session.job.cargo);
     scene.add(trailerModel.root);
-    trailerJob = session.job.n;
     trailerI.read(session.trailer.pose(), true);
   };
   truckI.read(truck.pose(), true);
@@ -194,7 +198,7 @@ async function boot(): Promise<void> {
   const reset = () => {
     session.reset();
     truckI.read(truck.pose(), true);
-    trailerI.read(session.trailer.pose(), true);
+    if (session.trailer) trailerI.read(session.trailer.pose(), true);
   };
 
   if (spawnNode && index) {
@@ -232,6 +236,7 @@ async function boot(): Promise<void> {
       else if (a === 'mute') { initAudio(); toggleMute(); }
       else if (a === 'setup') wheelSetup.toggle();
       else if (a === 'map') map?.toggle();
+      else if (a === 'garage') garage.toggle();
       else {
         const c = commandFor(a, session);
         if (c) pending.push(c);
@@ -257,7 +262,7 @@ async function boot(): Promise<void> {
       }
       if (trailerJob !== session.job.n) syncTrailerModel();
       truckI.read(truck.pose());
-      trailerI.read(session.trailer.pose());
+      if (session.trailer) trailerI.read(session.trailer.pose());
     });
     const alpha = step.alpha;
     truckI.apply(model.root, alpha);
@@ -271,7 +276,9 @@ async function boot(): Promise<void> {
     const c = session.controls;
     const reversing = truck.dt.gear < 0;
     model.setLights(c.brake > 0.05, reversing);
-    if (trailerModel) {
+    // a rigid truck's load shows on its bed while it carries one
+    model.setLoad(session.rigid && truck.cargoMass > 0 ? session.job.cargo.look ?? 'sacks' : null, Math.min(1, 0.35 + 0.55 * (truck.cargoMass / Math.max(1, SPEC.payload))));
+    if (trailerModel && session.trailer) {
       trailerI.apply(trailerModel.root, alpha);
       trailerModel.root.updateMatrixWorld();
       trailerModel.update(session.trailer.wheels(), session.trailer.legsDown);
@@ -285,7 +292,11 @@ async function boot(): Promise<void> {
 
     // job markers: arrow over the trailer to pick up, outline on the bay to deliver to
     const j = session.job;
-    if (j.stage === 'pickup') {
+    const tb = session.targetBay;
+    if (session.rigid && tb) {
+      const b = session.bayCheck;
+      markers.set({ x: tb.x, y: 4.5, z: (tb.z0 + tb.z1) / 2 }, tb, !!(b?.inside && b.aligned));
+    } else if (j.stage === 'pickup' && session.trailer) {
       const k = session.trailer.kingpin();
       markers.set({ x: k.x, y: k.y + 3.2, z: k.z }, null, !!session.couple?.ok);
     } else if (j.stage === 'deliver') {
@@ -299,7 +310,7 @@ async function boot(): Promise<void> {
     sun.position.copy(model.root.position).add(new THREE.Vector3(120, 180, 80));
 
     // sound
-    if (!voice && ctx) voice = new EngineVoice(SARATHI.engine.idle, SARATHI.engine.governed);
+    if (!voice && ctx) voice = new EngineVoice(SPEC.engine.idle, SPEC.engine.governed);
     if (voice) {
       for (const e of events) {
         if (e === 'grind') voice.grind();
@@ -308,11 +319,12 @@ async function boot(): Promise<void> {
         else if (e === 'impact') impactThud();
         else if (e === 'jackknife') jackknifeBang();
         else if (e === 'delivered') deliveredChime();
+        else if (e === 'loaded') coupleClunk();
         else if (e === 'cannotCouple') refuse();
       }
       voice.update({
         running: truck.dt.running, cranking: truck.dt.cranking > 0, rpm: truck.dt.rpm,
-        idle: SARATHI.engine.idle, rated: SARATHI.engine.governed, load: truck.dt.load,
+        idle: SPEC.engine.idle, rated: SPEC.engine.governed, load: truck.dt.load,
         throttle: c.throttle, gearKey: gearLabel(truck.dt), speed: truck.speed, inside: rig.mode === 'cab',
       }, dt);
     }

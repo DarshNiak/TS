@@ -44,7 +44,10 @@ export interface Cargo {
   name: string;
   /** cargo mass, kg */
   mass: number;
-  trailer: TrailerKind;
+  /** which trailer it rides on (rigid-truck loads ride on the truck) */
+  trailer?: TrailerKind;
+  /** how a rigid-truck load looks on the bed */
+  look?: 'sacks' | 'crates' | 'bales';
   /** centre of the load: x in the trailer frame, and height above the deck */
   com: { x: number; height: number };
   /** damage the cargo takes per unit of impact (fragile cargo is higher) */

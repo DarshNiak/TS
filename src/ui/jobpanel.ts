@@ -1,5 +1,6 @@
-// The job card: what to haul, where to, and the next thing to do (back under the trailer,
-// reverse into the bay, set the parking brake), plus damage so far.
+// The job card: what to haul, where to, and the next thing to do (back under the trailer, or
+// for a rigid truck into the loading bay; reverse into the delivery bay; set the parking
+// brake), plus damage so far.
 import type { Session } from '../sim/session';
 
 const pct = (x: number) => `${Math.round(x * 100)}%`;
@@ -18,17 +19,26 @@ export class JobPanel {
 
   update(s: Session): void {
     const j = s.job, key = this.touch() ? 'tap 🔗' : 'press F';
-    const tonnes = (j.cargo.mass / 1000).toFixed(0);
-    const title = `Job ${j.n + 1} · ${j.cargo.name}${j.cargo.mass ? ` · ${tonnes} t` : ''} → bay ${j.bay.id}`;
+    const tonnes = (j.cargo.mass / 1000).toFixed(j.cargo.mass < 10000 ? 1 : 0);
+    const route = s.rigid ? `bay ${j.load!.id} → bay ${j.bay.id}` : `bay ${j.bay.id}`;
+    const title = `Job ${j.n + 1} · ${j.cargo.name}${j.cargo.mass ? ` · ${tonnes} t` : ''} ${s.rigid ? '·' : '→'} ${route}`;
     let step = '';
     let state = '';
-    if (j.stage === 'pickup') {
+    if (s.rigid && j.stage !== 'delivered') {
+      const bay = s.targetBay!, b = s.bayCheck, verb = j.stage === 'pickup' ? 'load' : 'unload';
+      const p = s.truck.pose();
+      const far = Math.hypot(p.x - bay.x, p.z - (bay.z0 + bay.z1) / 2);
+      if (!b || far > 25) step = `${j.stage === 'pickup' ? 'Drive to' : 'Take the load to'} bay ${bay.id} (${Math.round(far)} m) and reverse in to ${verb}.`;
+      else if (!b.inside) step = `Reverse into bay ${bay.id}: ${b.cornersIn}/4 corners in, ${deg(b.angleOff)} off`;
+      else if (!b.aligned) step = `Straighten up: ${deg(b.angleOff)} off`;
+      else { step = `In the bay: stop and set the parking brake to ${verb}`; state = 'ready'; }
+    } else if (j.stage === 'pickup') {
       const c = s.couple;
       if (c?.ok) { step = `Under the kingpin: ${key} to couple`; state = 'ready'; }
       else if (c) step = c.distance > 3 ? `Back under the trailer at the pick-up (${c.distance.toFixed(1)} m)` : `${c.reason} (${c.distance.toFixed(1)} m)`;
     } else if (j.stage === 'deliver') {
       const b = s.bayCheck;
-      const tp = s.trailer.kingpin();
+      const tp = s.trailer!.kingpin();
       const far = Math.hypot(tp.x - j.bay.x, tp.z - (j.bay.z0 + j.bay.z1) / 2);
       if (!b || far > 30) step = `Take the trailer to bay ${j.bay.id} (${Math.round(far)} m) and reverse in. Press C for the top view.`;
       else if (!b.inside) step = `Reverse into bay ${j.bay.id}: ${b.cornersIn}/4 corners in, ${deg(b.angleOff)} off`;

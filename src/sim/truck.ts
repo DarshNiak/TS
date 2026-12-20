@@ -1,8 +1,8 @@
-// One player-driven truck: a Rapier rigid body with a ray-cast vehicle controller (four
-// wheels: steered front axle, driven rear axle) plus our drivetrain, brakes, aerodynamic
-// drag and rolling resistance. Body axes: +x forward, +y up; three.js is right-handed, so
-// facing +x with +y up, +z is the truck's right-hand side and -z its left.
-// Wheels: 0 front left (-z), 1 front right (+z), 2 rear left, 3 rear right.
+// One player-driven truck: a Rapier rigid body with a ray-cast vehicle controller (a steered
+// front axle and one or two driven rear axles) plus our drivetrain, brakes, aerodynamic drag
+// and rolling resistance. A rigid truck also carries its own load. Body axes: +x forward, +y
+// up; three.js is right-handed, so facing +x with +y up, +z is the truck's right-hand side.
+// Wheels: 0 front left (-z), 1 front right (+z), then left/right pairs for each rear axle.
 import type { TruckSpec } from '../data/trucks';
 import { RAPIER } from './physics';
 import { newDrivetrain, stepDrivetrain, type DrivetrainEvent, type DrivetrainState, type TransmissionMode } from './drivetrain';
@@ -46,6 +46,8 @@ export class Truck {
   readonly colliders: RAPIER.Collider[] = [];
   /** mass being towed (coupled trailer and its load), kg: the engine has to move it too */
   towedMass = 0;
+  /** load on a rigid truck's own bed, kg */
+  cargoMass = 0;
   /** engine power available, 0..1 (less when damaged) */
   power = 1;
 
@@ -78,19 +80,15 @@ export class Truck {
     });
     this.vehicle = world.createVehicleController(this.body);
     const zt = s.track / 2;
-    this.mounts = [
-      { x: s.frontAxle, y: mountY, z: -zt },
-      { x: s.frontAxle, y: mountY, z: zt },
-      { x: s.rearAxle, y: mountY, z: -zt },
-      { x: s.rearAxle, y: mountY, z: zt },
-    ];
+    for (const x of [s.frontAxle, ...s.rearAxles]) this.mounts.push({ x, y: mountY, z: -zt }, { x, y: mountY, z: zt });
     for (const p of this.mounts) this.vehicle.addWheel(p, { x: 0, y: -1, z: 0 }, { x: 0, y: 0, z: 1 }, sus.rest, s.wheelRadius);
-    for (let i = 0; i < 4; i++) {
+    const most = m + s.payload;
+    for (let i = 0; i < this.mounts.length; i++) {
       this.vehicle.setWheelSuspensionStiffness(i, sus.stiffness);
       this.vehicle.setWheelSuspensionCompression(i, sus.compression);
       this.vehicle.setWheelSuspensionRelaxation(i, sus.relaxation);
       this.vehicle.setWheelMaxSuspensionTravel(i, sus.travel);
-      this.vehicle.setWheelMaxSuspensionForce(i, m * G * 2);
+      this.vehicle.setWheelMaxSuspensionForce(i, (most * G * 4) / this.mounts.length);
       this.vehicle.setWheelFrictionSlip(i, s.grip);
       this.vehicle.setWheelSideFrictionStiffness(i, 1);
     }
@@ -107,30 +105,56 @@ export class Truck {
     return v.x * Math.cos(h) - v.z * Math.sin(h);
   }
 
+  /** mass of the truck with its own load, kg */
+  get laden(): number {
+    return this.spec.mass + this.cargoMass;
+  }
+
+  /**
+   * Put a load on (or take it off) a rigid truck's bed: its mass sits on the body at the bed's
+   * centre, `height` above the floor, so a full truck brakes, climbs and leans like one.
+   */
+  setCargo(kg: number, height = 0.6): void {
+    const bed = this.spec.bed;
+    this.cargoMass = bed ? Math.max(0, Math.min(this.spec.payload, kg)) : 0;
+    if (!bed) return;
+    const m = this.cargoMass, L = bed.x1 - bed.x0, W = bed.width, H = Math.min(bed.sides, height * 2);
+    const com = { x: (bed.x0 + bed.x1) / 2, y: bed.floor + height - this.spec.comHeight, z: 0 };
+    const inertia = { x: (m * (H * H + W * W)) / 12, y: (m * (L * L + W * W)) / 12, z: (m * (L * L + H * H)) / 12 };
+    this.body.setAdditionalMassProperties(m, com, inertia, { x: 0, y: 0, z: 0, w: 1 }, true);
+  }
+
+  /** The four corners of the truck's footprint in the world (x, z), front-left first. */
+  corners(): { x: number; z: number }[] {
+    const cs = this.spec.colliders;
+    const front = Math.max(...cs.map((c) => c.x1)), back = Math.min(...cs.map((c) => c.x0));
+    const hw = Math.max(...cs.map((c) => c.width)) / 2;
+    const p = this.body.translation(), h = this.heading(), c = Math.cos(h), sn = Math.sin(h);
+    // body x → world (c, −s); body z (right) → world (s, c)
+    const at = (bx: number, bz: number) => ({ x: p.x + bx * c + bz * sn, z: p.z - bx * sn + bz * c });
+    return [at(front, -hw), at(front, hw), at(back, hw), at(back, -hw)];
+  }
+
   /** Apply the driver's controls for one fixed step (call before world.step()). */
   step(c: DriveControls, dt: number, events: DrivetrainEvent[] = []): DrivetrainEvent[] {
     const s = this.spec;
     const v = this.speed;
-    stepDrivetrain(this.dt, s, { throttle: c.throttle * this.power, clutch: c.clutch, wheelSpeed: v, mass: s.mass + this.towedMass }, dt, events);
+    const mass = this.laden, n = this.mounts.length, rearWheels = n - 2;
+    stepDrivetrain(this.dt, s, { throttle: c.throttle * this.power, clutch: c.clutch, wheelSpeed: v, mass: mass + this.towedMass }, dt, events);
 
-    // drive: rear axle, split evenly
-    const drive = this.dt.driveForce / 2;
-    this.vehicle.setWheelEngineForce(2, drive);
-    this.vehicle.setWheelEngineForce(3, drive);
-    this.vehicle.setWheelEngineForce(0, 0);
-    this.vehicle.setWheelEngineForce(1, 0);
+    // drive: the driven rear axles (the first one or two behind the cab), split evenly
+    const driven = 2 * Math.min(s.drivenAxles, s.rearAxles.length);
+    const drive = this.dt.driveForce / driven;
+    for (let i = 0; i < n; i++) this.vehicle.setWheelEngineForce(i, i >= 2 && i < 2 + driven ? drive : 0);
 
     // brakes: Rapier takes an impulse per step (force × dt)
-    const total = Math.max(0, Math.min(1, c.brake)) * s.brakeDecel * s.mass;
+    const total = Math.max(0, Math.min(1, c.brake)) * s.brakeDecel * mass;
     const front = (total * s.brakeFront) / 2;
-    let rear = (total * (1 - s.brakeFront)) / 2;
-    if (c.parkingBrake) rear = Math.max(rear, 0.5 * s.mass * G * 0.5); // spring brakes on the rear axle
+    let rear = (total * (1 - s.brakeFront)) / rearWheels;
+    if (c.parkingBrake) rear = Math.max(rear, (0.5 * mass * G) / rearWheels); // spring brakes on the rear axles
     // rolling resistance acts through the wheels as a light brake, so a parked truck stays put
-    const roll = (s.rolling * s.mass * G) / 4;
-    this.vehicle.setWheelBrake(0, (front + roll) * dt);
-    this.vehicle.setWheelBrake(1, (front + roll) * dt);
-    this.vehicle.setWheelBrake(2, (rear + roll) * dt);
-    this.vehicle.setWheelBrake(3, (rear + roll) * dt);
+    const roll = (s.rolling * mass * G) / n;
+    for (let i = 0; i < n; i++) this.vehicle.setWheelBrake(i, ((i < 2 ? front : rear) + roll) * dt);
 
     // steering with Ackermann geometry: the inner wheel turns tighter
     this.steerNow = Math.max(-1, Math.min(1, c.steer)) * s.maxSteer;
@@ -177,7 +201,7 @@ export class Truck {
 
   wheels(): WheelView[] {
     const out: WheelView[] = [];
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < this.mounts.length; i++) {
       const m = this.mounts[i];
       const len = this.vehicle.wheelSuspensionLength(i) ?? this.spec.suspension.rest;
       out.push({ x: m.x, y: m.y - len, z: m.z, steer: this.vehicle.wheelSteering(i) ?? 0, spin: this.vehicle.wheelRotation(i) ?? 0 });

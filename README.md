@@ -20,7 +20,7 @@ npm run e2e        # after a build: Playwright smoke check, screenshots in tests
 Address options: `?webgl` forces the WebGL2 backend, `?webgpu` forces WebGPU (even on a
 software adapter), `?nosw` skips the service worker, `?track` opens the M0 test track instead
 of the map, `?spawn=surat` starts at a junction of the road map (node ids such as `navsari`,
-`sachin`, `palsana`, `dandi`, `hazira`), and `?debug` puts the session on `window.__session`,
+`sachin`, `palsana`, `dandi`, `hazira`), `?truck=bhim-1618` drives that truck (ids below), and `?debug` puts the session on `window.__session`,
 plus `__teleport(x, z, heading)` and `__autopilot('surat')` (drives itself until you touch a
 control) for the console.
 
@@ -59,6 +59,24 @@ loads rotate: an empty 40 ft container, 12 t of Surat textiles, then 24 t of ste
 Hazira on a flatbed, which takes twice as long to get moving and stops much longer. Hitting
 the bay wall or bollards, or jack-knifing, damages the truck (it loses power) and the cargo.
 
+## Trucks
+
+Press **G** (🚚 on a phone) for the garage. The choice is saved on the device and the game
+reloads with it. Every truck is an original design in Indian style (makes and badges are our
+own, not real brands):
+
+| Truck | id | Type | Payload | Engine and gearbox |
+| --- | --- | --- | --- | --- |
+| RTE Sarathi 4x2 | `sarathi-4x2` | tractor unit, pulls the yard's 40 ft trailers | trailer | 280 hp, 9-speed |
+| RTE Bhim 1618 | `bhim-1618` | classic 6-tyre goods truck: painted wooden body, crown over the cab | 9.8 t | 180 hp, 6-speed |
+| RTE Vayu 1109 | `vayu-1109` | light 6-tyre truck with a low steel body | 7 t | 140 hp, 6-speed |
+| RTE Gaja 2820 | `gaja-2820` | 10-tyre 6x4 with a long steel body (tandem driven rear axles) | 19 t | 250 hp, 9-speed |
+
+A rigid truck has no trailer. Its job: reverse into the marked loading bay and set the parking
+brake to load (rice sacks, Valsad mango crates, cotton bales or cement bags fill part or all of
+the payload, and show on the bed), then reverse into the delivery bay and park to unload. The
+load is real mass on the truck: a full Gaja pulls away slowly and needs much longer to stop.
+
 ## Controls
 
 | Key | Action |
@@ -75,6 +93,7 @@ the bay wall or bollards, or jack-knifing, damages the truck (it loses power) an
 | I | Engine on / off |
 | C | Camera: chase → cab → top-down (for reversing) → free |
 | Tab | Region map |
+| G | Garage: pick a truck |
 | Drag / scroll | Look around / zoom the chase camera |
 | Home | Reset the truck |
 | K | Set up a steering wheel and pedals |
@@ -85,7 +104,7 @@ Phones and tablets (hold sideways): on-screen steering wheel, as in Rooftop Acre
 and turn it round; it springs back when let go; the **720°** button sets the turn from lock to lock:
 90°, 180°, 360° or 720°, saved on the device),
 GAS and BRAKE pedals, optional tilt steering (tap **TILT**, turn the phone like a wheel; a
-quick tap on the on-screen wheel sets straight ahead), buttons for parking brake, camera, map, gearbox, engine, reset, mute, help and
+quick tap on the on-screen wheel sets straight ahead), buttons for parking brake, camera, map, garage, gearbox, engine, reset, mute, help and
 full screen; + and − shift buttons appear in manual. Drag to look around, pinch to zoom. Phones
 get a lighter graphics preset (`?hq` forces full quality, `?lq` the light one, `?touch` shows
 the touch controls on a desktop). Add it to the home screen to play full screen in landscape.
@@ -111,7 +130,7 @@ src/
   audio/           synthesised sound: audio bus, diesel engine voice
   render/          three.js renderer, sky, track and yard, map tiles, signs, truck and trailer
                    models, cameras
-  ui/              HUD, dashboard, job card, region map, controls card, touch controls, wheel setup
+  ui/              HUD, dashboard, job card, region map, garage, controls card, touch controls, wheel setup
 public/            PWA manifest, icon, service worker
 tests/             Vitest unit tests; e2e/ Playwright smoke check
 ```

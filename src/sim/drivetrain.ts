@@ -190,7 +190,8 @@ export function stepDrivetrain(s: DrivetrainState, spec: TruckSpec, input: Drive
     const start = spec.gearbox.autoStartGear;
     if (s.gear < top && driven > upAt) {
       const after = driven * (spec.gearbox.ratios[s.gear] / spec.gearbox.ratios[s.gear - 1]);
-      if (after > E.idle + 150) requestGear(s, spec, s.gear + 1, 1, events);
+      // only if the next gear stays clear of the downshift point (wide-ratio 6-speeds would hunt)
+      if (after > Math.max(E.idle + 150, downAt + 100)) requestGear(s, spec, s.gear + 1, 1, events);
     } else if (s.gear > start && driven < downAt) {
       // skip gears when far too slow (coming to a stop)
       let g = s.gear - 1;

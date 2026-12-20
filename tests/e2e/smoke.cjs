@@ -164,6 +164,51 @@ async function world(browser) {
   return fail;
 }
 
+// Rigid truck: the garage lists every truck; the 10-wheeler drives off, then parked in its
+// loading bay with the parking brake set it loads, and the load shows on the bed.
+async function rigid(browser) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  await page.goto(`http://localhost:${PORT}/?nosw&webgl&debug&truck=gaja-2820`);
+  await page.waitForFunction(() => window.__rte && window.__rte.frames > 30, null, { timeout: 60000 });
+  const fail = [];
+  await page.keyboard.press('KeyH');
+  await page.keyboard.press('KeyG');
+  await page.waitForTimeout(300);
+  const cards = await page.locator('#garage .truck').count();
+  const on = await page.locator('#garage .truck.on b').textContent();
+  await page.screenshot({ path: path.join(out, 'garage.png') });
+  if (cards !== 4) fail.push(`rigid: garage shows ${cards} trucks`);
+  if (on !== 'RTE Gaja 2820') fail.push(`rigid: garage marks ${on} as current`);
+  await page.keyboard.press('KeyG');
+  const info = await page.evaluate(() => ({ trailer: !!window.__session.trailer, wheels: window.__session.truck.wheels().length }));
+  if (info.trailer || info.wheels !== 6) fail.push(`rigid: trailer ${info.trailer}, ${info.wheels} wheels`);
+  // drive off: parking brake off, accelerator held
+  await page.keyboard.press('Space');
+  await page.keyboard.down('KeyW');
+  await page.waitForTimeout(5000);
+  await page.keyboard.up('KeyW');
+  const moving = await page.evaluate(() => ({ ...window.__rte.truck }));
+  // park it nose-out in the loading bay and set the parking brake
+  await page.evaluate(() => {
+    const s = window.__session, bay = s.job.load, tail = -Math.min(...s.spec.colliders.map((c) => c.x0));
+    s.truck.reset({ x: bay.x, z: bay.z0 + 1 + tail, heading: -Math.PI / 2, groundY: 0.06 });
+  });
+  await page.keyboard.press('Space');
+  await page.waitForTimeout(3000);
+  const job = await page.evaluate(() => ({ ...window.__rte.job, cargo: window.__session.truck.cargoMass }));
+  await page.screenshot({ path: path.join(out, 'rigid-loaded.png') });
+  console.log(`     rigid: drove ${moving.kmh.toFixed(1)} km/h, stage ${job.stage}, load ${job.cargo} kg`);
+  if (!(moving.kmh > 8)) fail.push(`rigid: did not drive off (${moving.kmh.toFixed(1)} km/h)`);
+  if (job.stage !== 'deliver' || !(job.cargo > 0)) fail.push(`rigid: did not load in the bay (stage ${job.stage})`);
+  if (errors.length) fail.push('rigid page errors: ' + errors.join(' | '));
+  console.log(`${fail.length ? 'FAIL' : 'ok  '} rigid`);
+  await page.close();
+  return fail;
+}
+
 // Phone: emulated Pixel 7 held sideways, driven with real multi-touch events (one thumb on the
 // accelerator, the other dragging the wheel), plus a portrait screenshot for the rotate hint.
 async function phone(browser) {
@@ -240,12 +285,16 @@ async function phone(browser) {
   const server = await serve();
   const browser = await chromium.launch({ args: ['--enable-unsafe-webgpu'] });
   let failures = [];
+  // E2E_ONLY=yard,rigid runs just those checks
+  const only = (process.env.E2E_ONLY || '').split(',').filter(Boolean);
+  const want = (n) => !only.length || only.includes(n);
   try {
-    failures = failures.concat(await check(browser, '?nosw', 'auto'));
-    failures = failures.concat(await check(browser, '?nosw&webgl', 'webgl2', true));
-    failures = failures.concat(await yard(browser));
-    failures = failures.concat(await world(browser));
-    failures = failures.concat(await phone(browser));
+    if (want('auto')) failures = failures.concat(await check(browser, '?nosw', 'auto'));
+    if (want('webgl2')) failures = failures.concat(await check(browser, '?nosw&webgl', 'webgl2', true));
+    if (want('yard')) failures = failures.concat(await yard(browser));
+    if (want('world')) failures = failures.concat(await world(browser));
+    if (want('rigid')) failures = failures.concat(await rigid(browser));
+    if (want('phone')) failures = failures.concat(await phone(browser));
   } finally {
     await browser.close();
     server.kill();

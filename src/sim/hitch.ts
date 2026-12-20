@@ -34,7 +34,7 @@ export function rot(q: V & { w: number }, v: V): V {
 
 /** The truck's fifth-wheel plate in the world. */
 export function fifthWheel(truck: Truck): { x: number; y: number; z: number } {
-  const fw = truck.spec.fifthWheel;
+  const fw = truck.spec.fifthWheel!;
   const p = truck.body.translation(), q = truck.body.rotation();
   const local = { x: fw.x, y: fw.height - truck.spec.comHeight, z: 0 };
   const r = rot(q, local);
@@ -75,7 +75,7 @@ export class Hitch {
 
   couple(trailer: Trailer, events: HitchEvent[] = []): boolean {
     if (this.trailer || !canCouple(this.truck, trailer).ok) return false;
-    const fw = this.truck.spec.fifthWheel;
+    const fw = this.truck.spec.fifthWheel!;
     const data = RAPIER.JointData.spherical({ x: fw.x, y: fw.height - this.truck.spec.comHeight, z: 0 }, { x: 0, y: 0, z: 0 });
     this.joint = this.world.createImpulseJoint(data, this.truck.body, trailer.body, true);
     this.joint.setContactsEnabled(false);
