@@ -26,29 +26,41 @@ control) for the console.
 
 ## The Navsari map (M3)
 
-The RTE depot is on the east side of Navsari. Leave by the gate in the south, take the Gandevi
-road into town, and from Navsari's main junction:
+The map is built from real map data: every road, railway, river, creek, lake and stretch of
+coast in about 50 km around Navsari (OpenStreetMap, via Overture Maps), at **1:4** scale. Navsari
+to Surat is about 10 km of game road, eight minutes at the 80 km/h limiter, while signs and
+milestones show real kilometres. The game has some 3,400 roads and 1,800 junctions:
 
-- north on the **Navsari–Surat road** (SH 6) over the Purna and Mindhola bridges, through
-  Maroli, Sachin and Udhna into Surat, then west on the **Hazira road** to the container port
-  on the Tapi;
-- east to **NH48** (four lanes, divided), south past the Boriach toll plaza towards Chikhli and
-  Mumbai, north past Palsana and Kadodara towards Vadodara (the map ends at a barrier each way);
-- south-west on the **Dandi road** through Jalalpore to the Salt March memorial by the sea;
-- south-east through Amalsad's chikoo orchards to **Gandevi** and **Bilimora**.
+- **NH 48**, four lanes and divided, from Vadodara's side past Palsana and Kadodara, south over
+  the Purna, Ambika and Mindhola bridges past the Boriach toll plaza towards Mumbai (the map ends
+  at a barrier each way);
+- state highways and district roads between Navsari, Surat, Sachin, Jalalpore, Gandevi,
+  Bilimora, Chikhli, Palsana and the villages, and the Hazira road to the container port;
+- town streets and lanes in the real street plan, with shops, houses and side streets as dense
+  as the real towns (from the real building footprints), footpaths, overhead power lines,
+  orchards, fields, palms near the coast, the Western Railway main line and the Dandi memorial.
 
-Tab (🗺 on phones) opens the region map; the line at the bottom names the road you are on and
-the nearest town. The map is a 1:12 recreation: Navsari to Surat is about 2.5 km of game road,
-two minutes at the 80 km/h limiter, while signs and milestones show real kilometres.
+The RTE depot is on the east side of Navsari; leave by the gate in the south. Tab (🗺 on phones)
+opens the region map; the line at the bottom names the road you are on and the nearest town.
 
-How it is made: `src/data/navsari.ts` is the source map (real latitudes and longitudes of the
-towns, roads, rivers and coast, traced by hand as a stand-in for an OpenStreetMap extract, with
-names in three languages). The world pipeline (`src/world/`) projects and scales it, smooths
-and joins the roads, raises bridges over the rivers, shapes the terrain (coastal plain, sea,
-river channels, flat road corridors), places buildings, trees, signs and landmarks, and cuts
-it into 1 km tiles. The dev server makes tiles on request; the build writes them to
-`dist/tiles/navsari/`. The game streams them: colliders for tiles within 450 m of the truck,
-meshes out to the haze (1.6 km, 1 km on phones).
+How it is made:
+
+1. `tools/realmap/extract.py` downloads the map data for the area from Overture Maps
+   (roads, rail, water, land use and building footprints) into `tools/realmap/cache/`.
+2. `tools/realmap/build.py` turns it into `src/data/real/navsari.json` (1.3 MB): roads joined
+   into a graph and classed (NH, major, state highway, town street, lane), duplicate
+   carriageways and parallel service roads pruned, rail lines, sea and water polygons, land use,
+   and a 100 m grid of building cover and height.
+3. The world pipeline (`src/world/`) projects and scales it, fillets and smooths the roads, raises
+   bridges where they cross water, shapes the terrain (coastal plain, sea, creeks, road
+   corridors), places buildings, shops, trees, poles, signs and landmarks, and cuts it into
+   1 km tiles. The dev server makes tiles on request; the build writes them to
+   `dist/tiles/navsari/`. The game streams them: colliders for tiles within 450 m of the truck,
+   meshes out to the haze (1.6 km, 1 km on phones).
+
+The data in `navsari.json` is © OpenStreetMap contributors, available under the Open Database
+License (ODbL), via Overture Maps. To rebuild it: `python3 tools/realmap/extract.py` then
+`python3 tools/realmap/build.py` (needs `pyarrow`, `shapely` and `numpy`).
 
 ## The yard job (M2)
 
