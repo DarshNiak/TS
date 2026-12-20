@@ -45,5 +45,6 @@ export default defineConfig({
     chunkSizeWarningLimit: 4500,
     rollupOptions: { output: { manualChunks: (id: string) => (id.includes('node_modules/three') ? 'three' : id.includes('@dimforge') ? 'rapier' : undefined) } },
   },
-  test: { environment: 'node', include: ['tests/**/*.test.ts'] },
+  // the world tests build the whole real map (a few seconds here, longer on CI runners)
+  test: { environment: 'node', include: ['tests/**/*.test.ts'], testTimeout: 60000 },
 } as any);
