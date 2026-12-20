@@ -89,6 +89,21 @@ Maxar imagery; land cover © ESA WorldCover project 2021 (CC BY 4.0);
 contains modified Copernicus Sentinel data 2025; Copernicus DEM © DLR e.V. 2010–2014 and © Airbus
 Defence and Space GmbH 2014–2018, provided under COPERNICUS by the European Union and ESA.
 
+### Map sheets for marking buildings
+
+`tools/realmap/mapdump.ts` dumps the game's map (roads, buildings and trees as placed, water,
+railway, places), and `tools/realmap/sheets.py` draws it as large sheets to mark the real
+buildings on: `overview.png` (the whole map at 1 m per pixel, cut into 1 km squares A1–G10)
+and one sheet per square at 4 pixels per metre, with a 100 m grid, corner coordinates and
+registration marks. Nothing on a sheet is red, so red marks drawn on it can be read back and
+placed in the world from the sheet's geometry (`sheets.json`).
+
+```
+node_modules/.bin/rolldown tools/realmap/mapdump.ts --platform node --format esm -o /tmp/mapdump.mjs
+node /tmp/mapdump.mjs tools/realmap/cache/mapdump.json
+python3 tools/realmap/sheets.py            # or: python3 tools/realmap/sheets.py overview C3
+```
+
 ## The yard job (M2)
 
 You start in the depot, in front of a trailer. Back under it
