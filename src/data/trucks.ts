@@ -11,8 +11,8 @@ export interface CargoBed {
   /** height of the sides above the floor, m */
   sides: number;
   width: number;
-  /** painted wooden planks (the classic Indian goods body), or a plain steel body */
-  style: 'wood' | 'steel';
+  /** painted wooden planks (the classic Indian goods body), a plain steel body, or a pickup's painted drop sides with a ladder frame behind the cab */
+  style: 'wood' | 'steel' | 'drop';
 }
 
 /** How the model looks: cab colours and placement. The cab shape is one design moved and narrowed to fit. */
@@ -29,10 +29,11 @@ export interface TruckLook {
   /** a painted "crown" on the body front, over the cab roof (classic Indian goods trucks) */
   crown: boolean;
   /**
-   * shrink the whole cab about its front face at ground level (small pickups: about 0.5).
-   * cabHalf is still the real half width; cabFront, cabLift stay in metres. Default 1.
+   * a small pickup's own cab instead of the truck cab: tall and short, a raked windscreen,
+   * the front wheels under the doors. depth: front face to back wall; roof: height above the
+   * ground; nose: length of a short bonnet in front of the windscreen (0 for a flat front). m.
    */
-  cabScale?: number;
+  mini?: { depth: number; roof: number; nose: number };
   /** single rear tyres (small pickups) instead of duals */
   singleRear?: boolean;
 }
@@ -116,6 +117,31 @@ export interface TruckSpec {
   rolling: number;
   /** road speed limiter (Indian trucks: 80 km/h), km/h */
   speedLimit: number;
+}
+
+/** Back wall of the cab, body x. */
+export const cabRear = (s: TruckSpec): number => s.look.cabFront - (s.look.mini ? s.look.mini.depth : 2.15);
+
+/**
+ * Side outline of a pickup's small cab (body x, height above the ground), with the front
+ * wheel arch cut out, plus the foot and top of the windscreen and the door sill height.
+ */
+export function miniCabProfile(s: TruckSpec): { pts: [number, number][]; hood: [number, number]; top: [number, number]; sill: number } {
+  const m = s.look.mini!, f = s.look.cabFront, R = m.roof, rear = f - m.depth;
+  const sill = s.wheelRadius + 0.18;
+  // front face, the short bonnet (if any), the raked windscreen, the roof, the back wall
+  const pts: [number, number][] = [[f, sill], [f - 0.03, m.nose > 0 ? 0.95 : 1.02]];
+  const hood: [number, number] = [f - 0.03 - m.nose, m.nose > 0 ? 1.08 : 1.02];
+  if (m.nose > 0) pts.push(hood);
+  const top: [number, number] = [hood[0] - 0.34, R - 0.07];
+  pts.push(top, [top[0] - 0.12, R], [rear + 0.05, R], [rear, R - 0.05], [rear, sill]);
+  // along the sill to the front wheel arch, over the wheel and on to the front
+  const ar = s.wheelRadius + 0.07, cy = s.wheelRadius, a = Math.asin(Math.min(1, (sill - cy) / ar));
+  for (let i = 0; i <= 12; i++) {
+    const t = Math.PI - a - (i / 12) * (Math.PI - 2 * a);
+    pts.push([s.frontAxle + Math.cos(t) * ar, cy + Math.sin(t) * ar]);
+  }
+  return { pts, hood, top, sill };
 }
 
 /** "RTE Sarathi 4x2": a cab-over tractor unit, right-hand drive, 6-cylinder turbo diesel, 9-speed. */
@@ -319,8 +345,10 @@ export const GAJA: TruckSpec = {
 /** Every truck in the garage, the default first. */
 /**
  * "RTE Chhota 07": the little 4-wheeler mini truck that does the local runs between the
- * villages: 0.75 t on a steel drop-side deck, a 700 cc two-cylinder diesel under the seats,
- * 12-inch wheels, single tyres at the back. Original design of the class.
+ * villages: a tall, short cab with a raked windscreen and the front wheels under the doors,
+ * 0.75 t on a painted drop-side deck with a ladder frame behind the cab, a 700 cc
+ * two-cylinder diesel under the seats, 12-inch wheels, single tyres at the back. Original
+ * design of the class.
  */
 export const CHHOTA: TruckSpec = {
   id: 'chhota-07',
@@ -328,14 +356,14 @@ export const CHHOTA: TruckSpec = {
   kind: 'rigid',
   blurb: 'Mini truck for local runs · 0.75 t payload · 4-speed · 20 hp',
   payload: 750,
-  bed: { x0: -2.05, x1: 0.48, floor: 0.78, sides: 0.4, width: 1.5, style: 'steel' },
-  look: { paint: 0xf4f4f0, accent: 0x2d7d46, cabFront: 1.65, cabLift: 0, cabHalf: 0.74, crown: false, cabScale: 0.5, singleRear: true },
+  bed: { x0: -2.05, x1: 0.25, floor: 0.78, sides: 0.42, width: 1.5, style: 'drop' },
+  look: { paint: 0xe4dac2, accent: 0x2b2d31, cabFront: 1.65, cabLift: 0, cabHalf: 0.75, crown: false, mini: { depth: 1.35, roof: 1.84, nose: 0 }, singleRear: true },
   mass: 900,
   body: { length: 3.8, height: 1.0, width: 1.5 },
   colliders: [
-    { x0: -2.05, x1: 1.76, h0: 0.3, h1: 0.78, width: 1.5 }, // chassis, deck floor, bumper
-    { x0: 0.58, x1: 1.65, h0: 0.78, h1: 1.83, width: 1.48 }, // cab
-    { x0: -2.05, x1: 0.48, h0: 0.78, h1: 1.18, width: 1.5 }, // drop sides
+    { x0: -2.05, x1: 1.72, h0: 0.3, h1: 0.78, width: 1.5 }, // chassis, deck floor, bumper
+    { x0: 0.3, x1: 1.65, h0: 0.78, h1: 1.84, width: 1.5 }, // cab
+    { x0: -2.05, x1: 0.25, h0: 0.78, h1: 1.2, width: 1.5 }, // drop sides
   ],
   comHeight: 0.62,
   frontAxle: 1.1,
@@ -365,8 +393,9 @@ export const CHHOTA: TruckSpec = {
 };
 
 /**
- * "RTE Saathi 10": the 1-tonne pickup a size up: longer deck, a 900 cc two-cylinder diesel,
- * 5-speed, 13-inch wheels, single tyres at the back. Original design of the class.
+ * "RTE Saathi 10": the 1-tonne pickup a size up: a short bonnet in front of the windscreen,
+ * longer deck, a 900 cc two-cylinder diesel, 5-speed, 13-inch wheels, single tyres at the
+ * back. Original design of the class.
  */
 export const SAATHI: TruckSpec = {
   id: 'saathi-10',
@@ -374,14 +403,14 @@ export const SAATHI: TruckSpec = {
   kind: 'rigid',
   blurb: 'Pickup for local transport · 1 t payload · 5-speed · 26 hp',
   payload: 1000,
-  bed: { x0: -2.25, x1: 0.62, floor: 0.82, sides: 0.45, width: 1.56, style: 'steel' },
-  look: { paint: 0xc8202a, accent: 0xf2f2ee, cabFront: 1.9, cabLift: -0.05, cabHalf: 0.78, crown: false, cabScale: 0.53, singleRear: true },
+  bed: { x0: -2.25, x1: 0.27, floor: 0.82, sides: 0.45, width: 1.56, style: 'drop' },
+  look: { paint: 0xeef0ef, accent: 0x1f5fa8, cabFront: 1.92, cabLift: 0, cabHalf: 0.78, crown: false, mini: { depth: 1.6, roof: 1.9, nose: 0.3 }, singleRear: true },
   mass: 1100,
   body: { length: 4.3, height: 1.05, width: 1.56 },
   colliders: [
-    { x0: -2.25, x1: 2.02, h0: 0.32, h1: 0.82, width: 1.56 }, // chassis, deck floor, bumper
-    { x0: 0.77, x1: 1.9, h0: 0.82, h1: 1.9, width: 1.54 }, // cab
-    { x0: -2.25, x1: 0.62, h0: 0.82, h1: 1.27, width: 1.56 }, // drop sides
+    { x0: -2.25, x1: 1.98, h0: 0.32, h1: 0.82, width: 1.56 }, // chassis, deck floor, bumper
+    { x0: 0.32, x1: 1.92, h0: 0.82, h1: 1.9, width: 1.56 }, // cab
+    { x0: -2.25, x1: 0.27, h0: 0.82, h1: 1.27, width: 1.56 }, // drop sides
   ],
   comHeight: 0.65,
   frontAxle: 1.25,

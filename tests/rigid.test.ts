@@ -1,7 +1,7 @@
 // Rigid goods trucks (no trailer): each one settles, drives, turns and brakes, empty and full,
 // and the rigid job loop loads in one bay and unloads in another.
 import { beforeAll, describe, expect, it } from 'vitest';
-import { BHIM, CHHOTA, GAJA, SAATHI, TRUCKS, VAYU, type TruckSpec } from '../src/data/trucks';
+import { BHIM, cabRear, CHHOTA, GAJA, SAATHI, TRUCKS, VAYU, type TruckSpec } from '../src/data/trucks';
 import { BAY_HEADING, YARD } from '../src/data/yard';
 import { createWorld, GROUND_Y, initPhysics } from '../src/sim/physics';
 import { Truck, type DriveControls } from '../src/sim/truck';
@@ -40,7 +40,7 @@ describe('truck specs', () => {
       else {
         expect(s.bed && s.payload > 0).toBeTruthy();
         expect(s.bed!.x0).toBeLessThan(Math.min(...s.rearAxles));
-        expect(s.look.cabFront - 2.15 * (s.look.cabScale ?? 1)).toBeGreaterThan(s.bed!.x1 - 0.2); // cab clear of the body
+        expect(cabRear(s)).toBeGreaterThan(s.bed!.x1 - (s.look.mini ? 0 : 0.2)); // cab clear of the body
       }
     }
   });

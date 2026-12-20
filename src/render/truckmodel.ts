@@ -1,11 +1,12 @@
 // Every truck in the garage, built from simple shapes in the physics body frame (origin =
 // centre of mass, +x forward, +y up, +z right). One cab-over, right-hand-drive cab design is
-// moved, narrowed, painted and (for the small pickups) shrunk per truck (TruckSpec.look). A tractor unit gets the fifth wheel;
+// moved, narrowed and painted per truck (TruckSpec.look); the small pickups get their own cab
+// instead, extruded from a side outline (miniCabProfile), with painted drop sides. A tractor unit gets the fifth wheel;
 // a rigid truck gets its cargo body (painted wooden planks with a crown over the cab, or plain
 // steel), a tandem rear bogie on the 10-wheeler, and a load that shows once it is loaded.
 // Indian styling throughout: chrome bumper, HORN OK PLEASE. Real models replace this later.
 import * as THREE from 'three/webgpu';
-import type { TruckSpec } from '../data/trucks';
+import { cabRear, miniCabProfile, type TruckSpec } from '../data/trucks';
 import type { WheelView } from '../sim/truck';
 
 export interface TruckModel {
@@ -39,6 +40,7 @@ export function buildTruck(spec: TruckSpec): TruckModel {
   const glass = new THREE.MeshStandardMaterial({ color: 0x1c2a36, roughness: 0.06, metalness: 0.7, transparent: true, opacity: 0.82 });
 
   const box = (parent: THREE.Object3D, mat: THREE.Material, x0: number, x1: number, h0: number, h1: number, z0: number, z1: number, shadow = true) => {
+    if (z1 < z0) [z0, z1] = [z1, z0]; // either order (mirrored parts are written with z = ±1)
     const m = new THREE.Mesh(new THREE.BoxGeometry(x1 - x0, h1 - h0, z1 - z0), mat);
     m.position.set((x0 + x1) / 2, g + (h0 + h1) / 2, (z0 + z1) / 2);
     m.castShadow = shadow;
@@ -59,25 +61,25 @@ export function buildTruck(spec: TruckSpec): TruckModel {
 
   const back = Math.min(...spec.colliders.map((c) => c.x0));
   const front = look.cabFront;
-  const cs = look.cabScale ?? 1;
+  const mini = look.mini ? miniCabProfile(spec) : null;
   const r = spec.wheelRadius;
   // running gear sized to the wheels (1 on the big trucks, about 0.6 on a mini truck)
   const kw = Math.min(1, Math.max(0.5, r / 0.45));
   // chassis rails and cross members (on a rigid truck, just under the load floor)
   const railTop = rigid ? bed.floor - 0.06 : 1.08, railBot = railTop - 0.26 * kw;
   // (a small cab sits lower than the rails: stop them under its back wall, out of the footwell)
-  const railEnd = cs < 1 ? front - 2.15 * cs + 0.1 : front - 0.15;
+  const railEnd = mini ? cabRear(spec) + 0.1 : front - 0.15;
   box(root, dark, back, railEnd, railBot, railTop, -0.5, -0.38);
   box(root, dark, back, railEnd, railBot, railTop, 0.38, 0.5);
   for (let x = back + 0.35; x < railEnd - 0.45; x += 1.6) box(root, dark, x - 0.06, x + 0.06, railBot + 0.03, railTop - 0.06, -0.45, 0.45);
 
   // ---- cab: the reference design (front face at x = 3.15, floor at 1.2 m), moved into place
-  // and scaled about its front face at ground level: (3.15, ground) lands on (cabFront, ground + cabLift)
   const cab = new THREE.Group();
-  cab.scale.setScalar(cs);
-  cab.position.set(front - 3.15 * cs, g * (1 - cs) + look.cabLift, 0);
+  cab.position.set(front - 3.15, look.cabLift, 0);
   root.add(cab);
-  const cx0 = 1.0, cx1 = 3.15, ch0 = 1.2, ch1 = 3.55, hw = look.cabHalf / cs;
+  const cx0 = 1.0, cx1 = 3.15, ch0 = 1.2, ch1 = 3.55, hw = look.cabHalf;
+  if (mini) buildMiniCab();
+  else {
   const shell = [
     box(cab, paint, cx0, cx1, ch0, 2.3, -hw, hw), // lower cab and doors
     box(cab, paint, cx0, cx1 - 0.12, 2.3, ch1, -hw, hw), // upper cab
@@ -111,9 +113,74 @@ export function buildTruck(spec: TruckSpec): TruckModel {
     box(cab, dark, 2.9, 2.95, 2.95, 3.0, z * hw, z * (hw + 0.28), false);
     box(cab, dark, 2.85, 2.95, 2.35, 3.05, z * (hw + 0.26), z * (hw + 0.34));
   }
+  }
+
+  /** A panel through four corner points (body x, height above the ground, z), both faces drawn. */
+  function quad(parent: THREE.Object3D, mat: THREE.Material, pts: [number, number, number][]) {
+    const geo = new THREE.BufferGeometry();
+    const v = pts.map(([x, h, z]) => [x, g + h, z]);
+    geo.setAttribute('position', new THREE.Float32BufferAttribute([...v[0], ...v[1], ...v[2], ...v[0], ...v[2], ...v[3]], 3));
+    geo.computeVertexNormals();
+    mat.side = THREE.DoubleSide;
+    const m = new THREE.Mesh(geo, mat);
+    parent.add(m);
+    return m;
+  }
+
+  /** The pickups' small cab, in metres: body extruded from its side outline, glass, lamps, bumper. */
+  function buildMiniCab() {
+    const P = mini!, f = front, hwm = look.cabHalf, bev = 0.025;
+    const shape = new THREE.Shape(P.pts.map(([x, h]) => new THREE.Vector2(x, h)));
+    const geo = new THREE.ExtrudeGeometry(shape, { depth: 2 * hwm - 2 * bev, bevelEnabled: true, bevelThickness: bev, bevelSize: bev, bevelSegments: 2, curveSegments: 4 });
+    geo.translate(0, 0, -(hwm - bev));
+    const body = new THREE.Mesh(geo, paint);
+    body.position.y = g;
+    body.castShadow = true; body.receiveShadow = true;
+    body.layers.set(SHELL_LAYER);
+    root.add(body);
+    // windscreen: along the rake from the hood to the roof, just proud of the paint
+    const [hx, hh] = P.hood, [tx, th] = P.top;
+    const len = Math.hypot(hx - tx, th - hh), nx = (th - hh) / len, nh = (hx - tx) / len; // outward normal
+    const o = bev + 0.006, wz = hwm - 0.06;
+    const at = (k: number, z: number): [number, number, number] => [hx + (tx - hx) * k + nx * o, hh + (th - hh) * k + nh * o, z];
+    const ws = quad(root, glass, [at(0.05, -wz), at(0.05, wz), at(0.97, wz), at(0.97, -wz)]);
+    ws.renderOrder = 2;
+    for (const z of [-1, 1]) box(root, dark, hx - 0.02, hx + 0.02, hh + 0.05, hh + 0.07, z * 0.05, z * (wz - 0.1), false); // wipers at rest
+    // door windows: front edge follows the windscreen pillar
+    const rear = cabRear(spec), wb = Math.max(hh + 0.06, 1.06), wt = th - 0.05;
+    const rakeX = (h: number) => hx + (tx - hx) * ((h - hh) / (th - hh));
+    for (const z of [-1, 1]) {
+      const zz = z * (hwm + 0.004);
+      const w = quad(root, glass, [[rakeX(wb) - 0.1, wb, zz], [rakeX(wt) - 0.08, wt, zz], [rear + 0.16, wt, zz], [rear + 0.16, wb, zz]]);
+      w.renderOrder = 2;
+      box(root, dark, rear + 0.22, rear + 0.3, 0.93, 0.96, z * hwm - 0.01, z * hwm + 0.02 * z, false); // door handle
+      box(root, accent, rear + 0.02, f - 0.04, 0.85, 0.89, z * (hwm + bev) - 0.004, z * (hwm + bev) + 0.004, false); // stripe
+      // mirror on a short stalk at the foot of the windscreen pillar
+      box(root, dark, hx - 0.08, hx - 0.03, hh + 0.12, hh + 0.15, z * hwm, z * (hwm + 0.12), false);
+      box(root, dark, hx - 0.1, hx - 0.03, hh + 0.05, hh + 0.27, z * (hwm + 0.1), z * (hwm + 0.2));
+      // black step under the door
+      box(root, dark, rear + 0.12, spec.frontAxle - r - 0.12, P.sill - 0.1, P.sill - 0.05, z * hwm - 0.22 * z, z * hwm);
+    }
+    // front: black bumper across the bottom, headlamps at the corners above it, a dark grille between
+    const fb = f + bev;
+    box(root, std(0x1b1c1f, 0.7), f - 0.12, fb + 0.06, 0.3, P.sill + 0.12, -hwm - 0.02, hwm + 0.02); // bumper
+    box(root, chrome, fb + 0.05, fb + 0.065, P.sill + 0.02, P.sill + 0.04, -hwm + 0.35, hwm - 0.35, false); // bumper trim
+    const lamp = new THREE.MeshStandardMaterial({ color: 0xfff6d8, emissive: 0xfff1c0, emissiveIntensity: 0.6, roughness: 0.15 });
+    const indicator = new THREE.MeshStandardMaterial({ color: 0xffa020, emissive: 0xff8000, emissiveIntensity: 0.3 });
+    const lh = P.sill + 0.13;
+    for (const z of [-1, 1]) {
+      box(root, std(0x111214, 0.5), fb - 0.04, fb + 0.012, lh - 0.02, lh + 0.2, z * (hwm - 0.25), z * (hwm - 0.01), false); // lamp housing
+      box(root, lamp, fb - 0.03, fb + 0.02, lh, lh + 0.15, z * (hwm - 0.12) - 0.1, z * (hwm - 0.12) + 0.1, false); // headlamp
+      box(root, indicator, fb - 0.03, fb + 0.02, lh + 0.02, lh + 0.13, z * (hwm - 0.03) - 0.035, z * (hwm - 0.03) + 0.035, false);
+      box(root, indicator, f - 0.1, f - 0.02, lh, lh + 0.06, z * (hwm + bev) - 0.004, z * (hwm + bev) + 0.004, false); // side repeater
+    }
+    box(root, std(0x15161a, 0.45), fb - 0.04, fb + 0.01, lh + 0.02, lh + 0.16, -hwm + 0.27, hwm - 0.27, false); // grille
+    for (let i = 0; i < 2; i++) box(root, chrome, fb, fb + 0.015, lh + 0.06 + i * 0.06, lh + 0.075 + i * 0.06, -hwm + 0.3, hwm - 0.3, false);
+    box(root, chrome, fb - 0.05, fb - 0.005, lh + 0.32, lh + 0.38, -0.12, 0.12, false); // plain badge plate (no make)
+  }
 
   // fuel tank (left) and battery box (right), between the front wheels and the rear axle
-  const t0 = Math.max(...spec.rearAxles) + r + 0.2, t1 = Math.min(spec.frontAxle - r - 0.15, front - 1.55 * cs);
+  const t0 = Math.max(...spec.rearAxles) + r + 0.2, t1 = Math.min(spec.frontAxle - r - 0.15, cabRear(spec) + 0.6);
   const tl = Math.min(1.3 * kw, t1 - t0 - 0.1), tx = (t0 + t1) / 2;
   if (tl > 0.4 * kw) {
     const th = rigid ? railBot - 0.04 : 0.78;
@@ -153,9 +220,11 @@ export function buildTruck(spec: TruckSpec): TruckModel {
     // ---- cargo body
     const L = bed.x1 - bed.x0, W = bed.width, hb = W / 2, top = bed.floor + bed.sides;
     box(root, std(0x5a4632, 0.9), bed.x0, bed.x1, bed.floor - 0.1, bed.floor, -hb, hb); // load floor
-    const wood = bed.style === 'wood';
-    const sideMat = new THREE.MeshStandardMaterial({ map: bodyTexture(wood, look.paint, look.accent, L / bed.sides), roughness: wood ? 0.75 : 0.55, metalness: wood ? 0 : 0.1 });
-    const plainMat = wood ? std(0xb8873e, 0.8) : std(0xa3a9af, 0.55, 0.1);
+    const wood = bed.style === 'wood', drop = bed.style === 'drop';
+    const sideMat = drop
+      ? new THREE.MeshStandardMaterial({ map: dropTexture(look.paint, L / bed.sides), roughness: 0.45, metalness: 0.15 })
+      : new THREE.MeshStandardMaterial({ map: bodyTexture(wood, look.paint, look.accent, L / bed.sides), roughness: wood ? 0.75 : 0.55, metalness: wood ? 0 : 0.1 });
+    const plainMat = wood ? std(0xb8873e, 0.8) : drop ? paint : std(0xa3a9af, 0.55, 0.1);
     const sideT = 0.06;
     for (const z of [-1, 1]) {
       const side = new THREE.Mesh(new THREE.BoxGeometry(L, bed.sides, sideT), [plainMat, plainMat, plainMat, plainMat, sideMat, sideMat]);
@@ -164,20 +233,28 @@ export function buildTruck(spec: TruckSpec): TruckModel {
       root.add(side);
     }
     // headboard (taller on a wooden body, and on with the crown), tailboard with the painted sign
-    const head = look.crown ? Math.max(top, 3.55 * cs + look.cabLift + 0.05) : top + 0.15;
+    const head = look.crown ? Math.max(top, 3.55 + look.cabLift + 0.05) : top + (drop ? 0.05 : 0.15);
     box(root, plainMat, bed.x1 - 0.08, bed.x1, bed.floor, head, -hb, hb);
-    const tail = new THREE.Mesh(new THREE.BoxGeometry(0.07, bed.sides, W), [new THREE.MeshStandardMaterial({ map: tailTexture(wood, look.accent), roughness: 0.7 }), plainMat, plainMat, plainMat, plainMat, plainMat]);
+    if (drop) {
+      // the pickup's ladder frame behind the cab: pipe posts up to the roof line, rails and bars
+      const fx = bed.x1 - 0.05, fr = 0.022, roofH = look.mini ? look.mini.roof - 0.03 : top + 0.6;
+      const pipe = std(0x2c2e32, 0.5, 0.4);
+      for (const z of [-1, 1]) cyl(root, pipe, fr * 1.3, roofH - top, 'y', fx, (top + roofH) / 2, z * (hb - 0.05), 8);
+      for (const h of [roofH, (top + roofH) / 2]) cyl(root, pipe, fr * 1.3, W - 0.1, 'z', fx, h, 0, 8);
+      for (let i = 1; i < 6; i++) cyl(root, pipe, fr, roofH - top, 'y', fx, (top + roofH) / 2, -hb + 0.05 + (i * (W - 0.1)) / 6, 6);
+    }
+    const tail = new THREE.Mesh(new THREE.BoxGeometry(0.07, bed.sides, W), [new THREE.MeshStandardMaterial({ map: tailTexture(wood, look.accent, drop ? look.paint : undefined), roughness: 0.7 }), plainMat, plainMat, plainMat, plainMat, plainMat]);
     tail.geometry.rotateY(Math.PI); // the textured +x face to the back
     tail.position.set(bed.x0 + 0.035, g + bed.floor + bed.sides / 2, 0);
     tail.castShadow = true;
     root.add(tail);
     // top rails and corner posts
-    const rail = wood ? std(0x7a4f22, 0.8) : std(0x5d6268, 0.45, 0.5);
+    const rail = wood ? std(0x7a4f22, 0.8) : drop ? paint : std(0x5d6268, 0.45, 0.5);
     for (const z of [-1, 1]) box(root, rail, bed.x0, bed.x1, top - 0.06, top + 0.02, z * hb - 0.05, z * hb + 0.03);
     for (const x of [bed.x0 + 0.04, bed.x1 - 0.04]) for (const z of [-1, 1]) box(root, rail, x - 0.05, x + 0.05, bed.floor - 0.1, top + 0.02, z * hb - 0.05, z * hb + 0.05);
     if (look.crown) {
       // the crown: the body's front lifted out over the cab roof, painted
-      const c1 = front - 0.45 * cs, ch = 3.55 * cs + look.cabLift;
+      const c1 = front - 0.45, ch = 3.55 + look.cabLift;
       const face = new THREE.Mesh(new THREE.PlaneGeometry(W, 0.5), new THREE.MeshStandardMaterial({ map: crownTexture(look.accent), roughness: 0.6 }));
       box(root, accent, bed.x1 - 0.08, c1, ch + 0.02, ch + 0.52, -hb, hb);
       face.position.set(c1 + 0.005, g + ch + 0.27, 0);
@@ -187,7 +264,7 @@ export function buildTruck(spec: TruckSpec): TruckModel {
     // mud flaps behind the last axle, rear under-run bar
     const last = Math.min(...spec.rearAxles), flap = look.singleRear ? tyreW / 2 + 0.05 : 0.3;
     for (const z of [-1, 1]) box(root, std(0x111111, 0.9), last - r - 0.25 * kw, last - r - 0.22 * kw, 0.25 * kw, bed.floor - 0.1, z * (spec.track / 2) - flap, z * (spec.track / 2) + flap);
-    box(root, std(0xc8a000, 0.6), bed.x0 + 0.05, bed.x0 + 0.15, 0.45, 0.6, -hb + 0.1, hb - 0.1);
+    if (!drop) box(root, std(0xc8a000, 0.6), bed.x0 + 0.05, bed.x0 + 0.15, 0.45, 0.6, -hb + 0.1, hb - 0.1); // under-run bar (trucks)
     tailLights(bed.x0 - 0.01, bed.floor - 0.32, hb - 0.15);
     // the load (built when loaded): sacks, crates or bales packed inside the body
     load.position.set(0, g + bed.floor, 0);
@@ -213,7 +290,8 @@ export function buildTruck(spec: TruckSpec): TruckModel {
 
   // ---- wheels: front singles, rear duals (singles on a pickup); each is steer group → spin group
   const tyreMat = std(0x161616, 0.92);
-  const rimMat = std(0xbfc4c9, 0.35, 0.8);
+  // silver rims on the trucks, black-painted steel wheels with a small cap on the pickups
+  const rimMat = look.singleRear ? std(0x26282c, 0.45, 0.5) : std(0xbfc4c9, 0.35, 0.8);
   const wheelGroups: { steer: THREE.Group; spin: THREE.Group }[] = [];
   const nWheels = 2 + 2 * spec.rearAxles.length;
   for (let i = 0; i < nWheels; i++) {
@@ -236,9 +314,14 @@ export function buildTruck(spec: TruckSpec): TruckModel {
     // a hub nut pattern so the spin can be seen
     const nuts = kw < 1 ? 4 : 6, nr = Math.min(0.15, r * 0.36);
     for (let k = 0; k < nuts; k++) {
-      const nut = new THREE.Mesh(new THREE.BoxGeometry(0.06 * kw, 0.06 * kw, 0.04), dark);
+      const nut = new THREE.Mesh(new THREE.BoxGeometry(0.06 * kw, 0.06 * kw, 0.04), look.singleRear ? chrome : dark);
       const a = (k / nuts) * Math.PI * 2;
       nut.position.set(Math.cos(a) * nr, Math.sin(a) * nr, side * (dual ? 0.33 : tyreW / 2 + 0.02));
+      if (k === 0 && look.singleRear) {
+        const hub = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.2, r * 0.24, 0.03, 16).rotateX(Math.PI / 2), chrome);
+        hub.position.z = side * (tyreW / 2 + 0.02);
+        spin.add(hub);
+      }
       spin.add(nut);
     }
     root.add(steer);
@@ -248,53 +331,95 @@ export function buildTruck(spec: TruckSpec): TruckModel {
   // ---- interior (right-hand drive: the driver sits on the right, +z), inside the cab
   const interior = new THREE.Group();
   interior.visible = false;
-  cab.add(interior);
   const trim = std(0x6a6d72, 0.85);
   const fabric = std(0x8a6a4c, 0.95);
-  box(interior, std(0x3a3c40, 0.8), 2.72, 3.02, 1.95, 2.36, -hw + 0.06, hw - 0.06, false); // dashboard
-  box(interior, std(0x15161a, 0.5), 2.7, 2.74, 2.12, 2.34, 0.3, 0.85, false); // instrument binnacle face
-  box(interior, trim, 1.0, 3.0, 1.25, 2.4, -hw + 0.02, -hw + 0.08, false); // door panel left
-  box(interior, trim, 1.0, 3.0, 1.25, 2.4, hw - 0.08, hw - 0.02, false); // door panel right
-  box(interior, trim, 1.0, 3.0, 3.4, 3.46, -hw, hw, false); // headliner
-  box(interior, trim, 1.0, 1.06, 1.25, 3.46, -hw, hw, false); // back wall
-  box(interior, std(0x1e1f22, 0.95), 1.0, 3.0, 1.22, 1.3, -hw, hw, false); // floor
-  box(interior, trim, 1.4, 2.6, 1.3, 1.6, -0.25, 0.0, false); // engine tunnel
-  box(interior, trim, 1.0, 2.05, 2.3, 3.4, -hw, -hw + 0.06, false); // side walls behind the door windows
-  box(interior, trim, 1.0, 2.05, 2.3, 3.4, hw - 0.06, hw, false);
-  box(interior, trim, 2.05, 3.0, 3.1, 3.4, -hw + 0.02, -hw + 0.08, false); // above the door windows
-  box(interior, trim, 2.05, 3.0, 3.1, 3.4, hw - 0.08, hw - 0.02, false);
-  box(interior, trim, 2.95, 3.03, 3.13, 3.4, -hw, hw, false); // above the windscreen
-  box(interior, trim, 2.92, 3.02, 2.3, 3.15, -hw + 0.02, -hw + 0.14, false); // A-pillar trim left
-  box(interior, trim, 2.92, 3.02, 2.3, 3.15, hw - 0.14, hw - 0.02, false); // A-pillar trim right
-  box(interior, fabric, 1.65, 2.15, 1.6, 1.85, 0.3, 0.85, false); // driver seat base
-  box(interior, fabric, 1.55, 1.7, 1.85, 2.75, 0.3, 0.85, false); // seat back
-  box(interior, fabric, 1.65, 2.15, 1.6, 1.85, -0.85, -0.3, false); // passenger seat
-  box(interior, trim, 1.95, 2.05, 1.3, 1.95, 0.05, 0.15, false); // gear lever housing
-  cyl(interior, std(0x101010, 0.5), 0.025, 0.4, 'y', 2.0, 2.1, 0.1, 8); // gear lever
-  const steeringWheel = new THREE.Group();
-  const rimRing = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.022, 10, 36), std(0x151515, 0.6));
-  steeringWheel.add(rimRing);
-  for (let k = 0; k < 3; k++) {
-    const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.03, 0.02), std(0x222222, 0.6));
-    spoke.position.x = 0.11;
-    const holder = new THREE.Group();
-    holder.rotation.z = (k / 3) * Math.PI * 2 - Math.PI / 2;
-    holder.add(spoke);
-    steeringWheel.add(holder);
+  let steeringWheel: THREE.Group, eye: THREE.Vector3;
+  const makeWheel = (radius: number) => {
+    const w = new THREE.Group();
+    w.add(new THREE.Mesh(new THREE.TorusGeometry(radius, 0.022, 10, 36), std(0x151515, 0.6)));
+    for (let k = 0; k < 3; k++) {
+      const spoke = new THREE.Mesh(new THREE.BoxGeometry(radius * 0.92, 0.03, 0.02), std(0x222222, 0.6));
+      spoke.position.x = radius * 0.46;
+      const holder = new THREE.Group();
+      holder.rotation.z = (k / 3) * Math.PI * 2 - Math.PI / 2;
+      holder.add(spoke);
+      w.add(holder);
+    }
+    return w;
+  };
+  if (mini) {
+    // the pickup cab, in metres: two seats over the engine, a low dash, a flatter steering wheel
+    root.add(interior);
+    const P = mini, rear = cabRear(spec), hwm = look.cabHalf, [hx, hh] = P.hood, [tx, th] = P.top;
+    const fl = P.sill + 0.12, R = look.mini!.roof;
+    box(interior, std(0x1e1f22, 0.95), rear + 0.03, hx - 0.05, fl - 0.03, fl, -hwm, hwm, false); // floor
+    box(interior, std(0x3a3c40, 0.8), hx - 0.32, hx - 0.01, hh - 0.16, hh + 0.05, -hwm + 0.05, hwm - 0.05, false); // dashboard
+    box(interior, std(0x15161a, 0.5), hx - 0.26, hx - 0.2, hh + 0.04, hh + 0.13, 0.17, 0.5, false); // instrument binnacle
+    for (const z of [-1, 1]) {
+      box(interior, trim, rear + 0.03, hx, fl, Math.max(hh + 0.04, 1.06), z * (hwm - 0.07), z * (hwm - 0.02), false); // door panel
+      box(interior, trim, rear + 0.03, rear + 0.17, fl, R - 0.06, z * (hwm - 0.07), z * (hwm - 0.02), false); // B-pillar
+      box(interior, trim, rear + 0.03, tx, th - 0.06, R - 0.06, z * (hwm - 0.07), z * (hwm - 0.02), false); // above the window
+      // windscreen pillar along the rake
+      const k = 0.1;
+      quad(interior, trim, [[hx - 0.03, hh, z * (hwm - 0.02)], [tx - 0.03, th, z * (hwm - 0.02)], [tx - 0.03, th, z * (hwm - 0.02 - k)], [hx - 0.03, hh, z * (hwm - 0.02 - k)]]);
+    }
+    box(interior, trim, rear + 0.03, tx + 0.02, R - 0.1, R - 0.06, -hwm, hwm, false); // headliner
+    box(interior, trim, tx - 0.08, tx + 0.02, th - 0.05, R - 0.06, -hwm, hwm, false); // above the windscreen
+    box(interior, trim, rear + 0.02, rear + 0.06, fl, R - 0.06, -hwm, hwm, false); // back wall
+    for (const z of [-1, 1]) {
+      box(interior, fabric, rear + 0.12, rear + 0.6, fl + 0.26, fl + 0.38, z * 0.12, z * 0.56, false); // seat
+      box(interior, fabric, rear + 0.07, rear + 0.17, fl + 0.38, fl + 0.95, z * 0.12, z * 0.56, false); // seat back
+    }
+    box(interior, trim, rear + 0.15, hx - 0.45, fl, fl + 0.3, -0.1, 0.1, false); // engine cover between the seats
+    cyl(interior, std(0x101010, 0.5), 0.02, 0.32, 'y', hx - 0.62, fl + 0.42, 0.0, 8); // gear lever
+    steeringWheel = makeWheel(0.19);
+    const column = new THREE.Group();
+    column.position.set(hx - 0.3, g + hh + 0.2, 0.33);
+    column.rotation.set(0, Math.PI / 2, 0);
+    column.rotateX(-0.85); // a flatter, bus-like wheel
+    column.add(steeringWheel);
+    interior.add(column);
+    const cabLight = new THREE.PointLight(0xfff2e0, 0.8, 2.5, 1.5);
+    cabLight.position.set(rear + 0.6, g + R - 0.2, 0);
+    interior.add(cabLight);
+    eye = new THREE.Vector3(rear + 0.45, g + Math.min(R - 0.3, fl + 0.9), 0.33);
+  } else {
+  cab.add(interior);
+    box(interior, std(0x3a3c40, 0.8), 2.72, 3.02, 1.95, 2.36, -hw + 0.06, hw - 0.06, false); // dashboard
+    box(interior, std(0x15161a, 0.5), 2.7, 2.74, 2.12, 2.34, 0.3, 0.85, false); // instrument binnacle face
+    box(interior, trim, 1.0, 3.0, 1.25, 2.4, -hw + 0.02, -hw + 0.08, false); // door panel left
+    box(interior, trim, 1.0, 3.0, 1.25, 2.4, hw - 0.08, hw - 0.02, false); // door panel right
+    box(interior, trim, 1.0, 3.0, 3.4, 3.46, -hw, hw, false); // headliner
+    box(interior, trim, 1.0, 1.06, 1.25, 3.46, -hw, hw, false); // back wall
+    box(interior, std(0x1e1f22, 0.95), 1.0, 3.0, 1.22, 1.3, -hw, hw, false); // floor
+    box(interior, trim, 1.4, 2.6, 1.3, 1.6, -0.25, 0.0, false); // engine tunnel
+    box(interior, trim, 1.0, 2.05, 2.3, 3.4, -hw, -hw + 0.06, false); // side walls behind the door windows
+    box(interior, trim, 1.0, 2.05, 2.3, 3.4, hw - 0.06, hw, false);
+    box(interior, trim, 2.05, 3.0, 3.1, 3.4, -hw + 0.02, -hw + 0.08, false); // above the door windows
+    box(interior, trim, 2.05, 3.0, 3.1, 3.4, hw - 0.08, hw - 0.02, false);
+    box(interior, trim, 2.95, 3.03, 3.13, 3.4, -hw, hw, false); // above the windscreen
+    box(interior, trim, 2.92, 3.02, 2.3, 3.15, -hw + 0.02, -hw + 0.14, false); // A-pillar trim left
+    box(interior, trim, 2.92, 3.02, 2.3, 3.15, hw - 0.14, hw - 0.02, false); // A-pillar trim right
+    box(interior, fabric, 1.65, 2.15, 1.6, 1.85, 0.3, 0.85, false); // driver seat base
+    box(interior, fabric, 1.55, 1.7, 1.85, 2.75, 0.3, 0.85, false); // seat back
+    box(interior, fabric, 1.65, 2.15, 1.6, 1.85, -0.85, -0.3, false); // passenger seat
+    box(interior, trim, 1.95, 2.05, 1.3, 1.95, 0.05, 0.15, false); // gear lever housing
+    cyl(interior, std(0x101010, 0.5), 0.025, 0.4, 'y', 2.0, 2.1, 0.1, 8); // gear lever
+    steeringWheel = makeWheel(0.24);
+    const column = new THREE.Group();
+    column.position.set(2.45, g + 2.32, 0.575);
+    // wheel faces the driver (towards -x), tilted back about 35°
+    column.rotation.set(0, Math.PI / 2, 0);
+    column.rotateX(-0.6);
+    column.add(steeringWheel);
+    interior.add(column);
+
+    const cabLight = new THREE.PointLight(0xfff2e0, 1.2, 3.5, 1.5);
+    cabLight.position.set(2.2, g + 3.1, 0);
+    interior.add(cabLight);
+
+    eye = new THREE.Vector3(1.85 + cab.position.x, g + 2.64 + look.cabLift, 0.575);
   }
-  const column = new THREE.Group();
-  column.position.set(2.45, g + 2.32, 0.575);
-  // wheel faces the driver (towards -x), tilted back about 35°
-  column.rotation.set(0, Math.PI / 2, 0);
-  column.rotateX(-0.6);
-  column.add(steeringWheel);
-  interior.add(column);
-
-  const cabLight = new THREE.PointLight(0xfff2e0, 1.2, 3.5, 1.5);
-  cabLight.position.set(2.2, g + 3.1, 0);
-  interior.add(cabLight);
-
-  const eye = new THREE.Vector3(cab.position.x + 1.85 * cs, g + 2.64 * cs + look.cabLift, 0.575 * cs);
 
   return {
     root,
@@ -358,12 +483,30 @@ function bodyTexture(wood: boolean, paint: number, accent: number, aspect: numbe
   return t;
 }
 
-/** Tailboard: HORN OK PLEASE, with USE DIPPER AT NIGHT, on painted planks or plain steel. */
-function tailTexture(wood: boolean, accent: number): THREE.Texture {
+/** A pickup's drop side: painted steel with two pressed ribs along it and the hinges at the bottom. */
+function dropTexture(paint: number, aspect: number): THREE.Texture {
+  const c = document.createElement('canvas');
+  const h = 64, w = Math.min(1024, Math.round(h * aspect));
+  c.width = w; c.height = h;
+  const x = c.getContext('2d')!;
+  x.fillStyle = `#${paint.toString(16).padStart(6, '0')}`; x.fillRect(0, 0, w, h);
+  for (const y of [0.3, 0.62]) {
+    x.fillStyle = 'rgba(255,255,255,.35)'; x.fillRect(0, h * y, w, 3);
+    x.fillStyle = 'rgba(0,0,0,.22)'; x.fillRect(0, h * y + 3, w, 4);
+  }
+  x.fillStyle = 'rgba(0,0,0,.35)'; x.fillRect(0, h - 4, w, 4);
+  for (const px of [0.15, 0.5, 0.85]) { x.fillStyle = '#2b2d31'; x.fillRect(w * px - 6, h - 10, 12, 10); }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+/** Tailboard: HORN OK PLEASE, with USE DIPPER AT NIGHT, on painted planks, plain steel or the pickup's paint. */
+function tailTexture(wood: boolean, accent: number, paint?: number): THREE.Texture {
   const c = document.createElement('canvas');
   c.width = 512; c.height = 256;
   const x = c.getContext('2d')!;
-  x.fillStyle = wood ? '#f2c230' : '#c9ced3'; x.fillRect(0, 0, 512, 256);
+  x.fillStyle = wood ? '#f2c230' : paint !== undefined ? `#${paint.toString(16).padStart(6, '0')}` : '#c9ced3'; x.fillRect(0, 0, 512, 256);
   x.fillStyle = wood ? '#c0392b' : `#${accent.toString(16).padStart(6, '0')}`; x.fillRect(0, 0, 512, 22); x.fillRect(0, 234, 512, 22);
   x.textAlign = 'center'; x.textBaseline = 'middle';
   x.fillStyle = '#1a237e'; x.font = 'bold 64px system-ui, sans-serif';
