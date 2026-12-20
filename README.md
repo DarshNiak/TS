@@ -41,16 +41,20 @@ What is real and what is estimated:
   164 km of village lanes, with the bridges over the Kaveri and the Ambika's creeks. Map data has no
   measured widths here, so widths follow Indian Roads Congress standards: state highway 9.5 m,
   district road 6.5 m, village lane 4 m.
-- **Buildings (real footprints, estimated heights):** 29,512 real building footprints as about
-  31,800 boxes, each where it stands (L-shapes and courtyards split into up to four boxes; a
-  footprint that overlaps a road in the data is moved back up to 3.5 m or left out). There are no
-  heights in the data, so floors are estimated from how built-up the block is: 2–4 floors in
-  Bilimora's core, 1–2 in the villages. Small single-storey village houses get clay-tiled
-  (Mangalore tile) roofs, big ones are sheds, and shops face the state highways and town roads.
+- **Buildings (real footprints, measured heights):** 30,426 buildings as about 34,000 boxes, each
+  where it stands (L-shapes and courtyards split into up to four boxes; a footprint that overlaps a
+  road in the data is moved back up to 3.5 m or left out). 29,512 come from the footprint data;
+  914 more that Google's 2023 building map sees and the footprints miss are added from its
+  outlines. Heights are measured for 24,652 of them (Google Open Buildings 2.5D, mid-2023,
+  0.5 m grid); the rest are estimated from how built-up the block is. A single-storey house
+  whose roof shows redder than the ground around it on the satellite image gets a clay-tile roof
+  (a best guess: a satellite pixel is 10 m). Shops face the state highways and town roads.
+- **Trees (real):** 390,000 trees from the 1 m canopy height map (Meta and WRI, from Maxar
+  imagery): each lone tree where its crown is, as tall and as wide as it is; closed orchards and
+  groves planted 7 m apart inside their real outline at the canopy's height. A trunk that the map
+  puts on a road moves to its edge, and crowns reach at most 1.5 m over the paving.
 - **The land (real):** ESA WorldCover 10 m land cover says where the orchards are (about 60% of
-  the box: chikoo and mango), the fields (19%), built-up ground (11%) and water (5%). Some
-  268,000 trees stand on the orchard cells, with avenue trees along the highways and palms by
-  the houses. The ground's colour comes from a Sentinel-2 satellite image (January 2025) blended
+  the box: chikoo and mango), the fields (19%), built-up ground (11%) and water (5%). The ground's colour comes from a Sentinel-2 satellite image (January 2025) blended
   with a palette, and its shape from the Copernicus 30 m elevation model.
 - **Rail and landmarks (real places, generic names):** the Western Railway main line through
   Amalsad and Bilimora with station platforms, and the narrow-gauge Bilimora–Waghai line. Schools,
@@ -63,13 +67,15 @@ built only from open data.
 How it is made:
 
 1. `tools/realmap/extract.py` downloads the area from Overture Maps (roads, rail, water, land use,
-   building footprints, place names and points of interest) and warps ESA WorldCover, a
-   Sentinel-2 true-colour image and the Copernicus DEM onto one grid, into `tools/realmap/cache/`
-   (needs `pyarrow`, `shapely`, `numpy`, `rasterio` and `mgrs`).
+   building footprints, place names and points of interest), warps ESA WorldCover, a
+   Sentinel-2 true-colour image and the Copernicus DEM onto one grid, and downloads the 1 m canopy
+   height tile and Google's 2023 building height tiles (about 750 MB), into
+   `tools/realmap/cache/` (needs `pyarrow`, `shapely`, `numpy`, `rasterio`, `mgrs`, `scipy` and
+   `scikit-image`).
 2. `tools/realmap/build.py` turns it into `src/data/real/amalsad.json` (1.8 MB): roads joined
    into a graph and classed, roads drawn twice pruned and their ends rejoined, rail lines, water,
-   building footprints with estimated floors and roof types, towns and landmarks, and the land
-   cover, colour and height grids.
+   building footprints with measured heights and roof types, every tree, towns and landmarks,
+   and the land cover, colour and height grids.
 3. The world pipeline (`src/world/`) projects it, fillets and smooths the roads, raises bridges
    where they cross water, shapes the terrain, places buildings, trees, poles, signs and
    landmarks, and cuts it into 1 km tiles. The dev server makes tiles on request; the build
@@ -77,7 +83,9 @@ How it is made:
    truck, meshes out to the haze (1.6 km, 1 km on phones).
 
 Credits: map data © OpenStreetMap contributors, available under the Open Database License
-(ODbL), and other Overture Maps sources; land cover © ESA WorldCover project 2021 (CC BY 4.0);
+(ODbL), and other Overture Maps sources; building heights from Google Open Buildings 2.5D
+Temporal (CC BY 4.0); tree canopy height © Meta and World Resources Institute (CC BY 4.0), from
+Maxar imagery; land cover © ESA WorldCover project 2021 (CC BY 4.0);
 contains modified Copernicus Sentinel data 2025; Copernicus DEM © DLR e.V. 2010–2014 and © Airbus
 Defence and Space GmbH 2014–2018, provided under COPERNICUS by the European Union and ESA.
 

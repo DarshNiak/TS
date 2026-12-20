@@ -64,6 +64,13 @@ describe('world pipeline', () => {
     expect(Math.hypot(bi.x - am.x, bi.z - am.z)).toBeLessThan(6500);
     // the land: mostly orchards, real footprints, landmarks
     expect(w.footprints.length).toBeGreaterThan(29000);
+    // every tree from the canopy map, with real heights and crowns
+    expect(w.trees.length / 4).toBeGreaterThan(350000);
+    for (let k = 0; k < w.trees.length; k += 4 * 997) {
+      expect(w.trees[k + 2]).toBeGreaterThan(1.5);
+      expect(w.trees[k + 2]).toBeLessThan(45);
+      expect(w.trees[k + 3]).toBeLessThanOrEqual(6.1);
+    }
     expect(w.landmarks.some((l) => l.k === 'station')).toBe(true);
     let trees = 0, n = 0;
     for (let x = -1000; x < 5000; x += 97) for (let z = -1800; z < 7400; z += 97) { n++; if (w.cover(x, z) === 10) trees++; }

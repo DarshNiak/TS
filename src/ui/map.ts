@@ -15,7 +15,7 @@ export class MapView {
     this.el = document.createElement('div');
     this.el.id = 'map';
     this.el.hidden = true;
-    this.el.innerHTML = '<div class="card"><h2>Amalsad – Bilimora · અમલસાડ – બીલીમોરા</h2><canvas></canvas><p>Tab or 🗺 to close · true size, every road and building from the map data · map data © OpenStreetMap contributors, Overture Maps; land cover © ESA WorldCover; contains modified Copernicus Sentinel data 2025</p></div>';
+    this.el.innerHTML = '<div class="card"><h2>Amalsad – Bilimora · અમલસાડ – બીલીમોરા</h2><canvas></canvas><p>Tab or 🗺 to close · true size, every road, building and tree from open data · map data © OpenStreetMap contributors, Overture Maps; building heights: Google Open Buildings 2.5D; tree canopy © Meta and WRI (Maxar imagery); land cover © ESA WorldCover; contains modified Copernicus Sentinel data 2025</p></div>';
     this.cv = this.el.querySelector('canvas')!;
     this.el.addEventListener('click', () => this.toggle());
     host.appendChild(this.el);

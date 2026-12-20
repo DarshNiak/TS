@@ -20,6 +20,7 @@ import base64, collections, json, math, os, zlib
 import numpy as np
 import pyarrow.parquet as pq
 import shapely
+import shapely.geometry
 from shapely import LineString, Point, STRtree, box
 from shapely.ops import linemerge, unary_union
 
@@ -653,25 +654,58 @@ def fit_rects(p):
 
 
 def footprints(chains, depot):
-    """every building in the bounds as fitted rectangles with an estimated height and kind.
-    The data has no heights here, so floors follow how built-up the place is, as in the towns and
-    villages of South Gujarat: ground floor or one floor up in the villages, many with a sloping
-    clay-tile roof; one to three floors up in Bilimora's centre. Big low floor plans are sheds;
-    small buildings on the main roads in built-up places are shops (their long side to the road).
-    Styles: 0 flat-roofed house, 1 shop, 2 shed, 4 house with a tiled roof."""
+    """
+    Every building in the bounds as fitted rectangles with its height and kind. Heights are
+    measured (Google Open Buildings 2.5D, 2023) where that map sees the building, else estimated
+    from how built-up the place is. Buildings that map sees and the footprints miss (new since the
+    footprints were traced) are added from its outlines. A single-storey house whose roof looks
+    terracotta on the satellite image has a clay-tile roof. Big low floor plans are sheds; small
+    buildings on the main roads in built-up places are shops (their long side to the road).
+    Styles: 0 flat-roofed house, 1 shop, 2 shed, 4 house with a tiled roof.
+    """
     t = pq.read_table(os.path.join(CACHE, 'buildings.parquet'), columns=['geometry', 'num_floors', 'height', 'bbox'])
     bb = t.column('bbox').to_pylist()
     keep = [i for i, b in enumerate(bb) if b['xmin'] < E and b['xmax'] > W and b['ymin'] < N and b['ymax'] > S]
-    geoms = proj(shapely.from_wkb(np.array([t.column('geometry')[i].as_py() for i in keep], dtype=object)))
+    ll = shapely.from_wkb(np.array([t.column('geometry')[i].as_py() for i in keep], dtype=object))
     nf = [t.column('num_floors')[i].as_py() for i in keep]
     hh = [t.column('height')[i].as_py() for i in keep]
-    inside = shapely.within(shapely.centroid(geoms), BOX)
+    measured, extra = building_heights(list(ll))
+    # the buildings the footprints miss, kept where they are building-sized and off the roads
+    roads = STRtree([c['g'] for c in chains])
+    add = []
+    for poly, hgt in extra:
+        g = proj(poly)
+        if g.area < 30 or not np.isfinite(hgt) or hgt < 2.2:
+            continue
+        g = g.simplify(0.8)
+        if any(chains[j]['g'].distance(g) < HALF[chains[j]['cls']] + 0.5 for j in roads.query(g.buffer(12))):
+            continue
+        add.append((g, hgt))
+    geoms = list(proj(ll)) + [g for g, _ in add]
+    nf += [None] * len(add)
+    hh += [None] * len(add)
+    measured = np.concatenate([measured, [h for _, h in add]])
+    inside = shapely.within(shapely.centroid(np.array(geoms, dtype=object)), BOX)
     built, cell, x0, z0, ix, iz = built_share(geoms)
+    # roof colour from the satellite image (about 9 m a pixel): red-brown over a small house
+    r = np.load(os.path.join(CACHE, 'rasters.npz'))
+    sat, sres, swest, snorth = r['sat'].astype(np.float32), float(r['res']), float(r['west']), float(r['north'])
+    def redness(g):
+        lat, lon = unproj(g.centroid.x, g.centroid.y)
+        j, i = int((snorth - lat) / sres), int((lon - swest) / sres)
+        if not (0 <= j < sat.shape[0] and 0 <= i < sat.shape[1]):
+            return 0.0
+        c = sat[j, i]
+        ring = sat[max(0, j - 3):j + 4, max(0, i - 3):i + 4].reshape(-1, 3)
+        rr = np.median(ring[:, 0] / np.maximum(1.0, ring[:, 1]))
+        # redder than the ground around it, and red in itself
+        return float(c[0] / max(1.0, c[1]) - rr) if c[0] / max(1.0, c[1]) > 1.12 else -1.0
     main = [c for c in chains if c['cls'] in ('nh', 'major', 'sh', 'town')]
     mtree = STRtree([c['g'] for c in main])
     dx_, dz_ = (depot[1] - LON0) * KX, (LAT0 - depot[0]) * KY
     yard = box(dx_ + YARD['x0'] - 5, dz_ + YARD['z0'] - 5, dx_ + YARD['x1'] + 5, dz_ + YARD['z1'] + 5)
-    out, plat, plon, n_b, kinds, fl = [], 0, 0, 0, collections.Counter(), collections.Counter()
+    out, plat, plon, n_b, kinds, fl, n_meas = [], 0, 0, 0, collections.Counter(), collections.Counter(), 0
+    reds = []
     for k, g in enumerate(geoms):
         if not inside[k] or g.is_empty:
             continue
@@ -682,27 +716,40 @@ def footprints(chains, depot):
         area = g.area
         b = built[iz[k], ix[k]]
         h = (math.sin(k * 12.9898) * 43758.5453) % 1  # stable per building
-        h2 = (math.sin(k * 78.233) * 12345.6789) % 1
-        if nf[k]:
-            floors = float(nf[k])
-        elif hh[k]:
-            floors = max(1.0, round(hh[k] / 3.1))
-        elif area > 600:
-            floors = 2.0
-        elif b > 0.35:
-            floors = [1, 2, 2, 3, 3, 4][int(h * 6)]
-        elif b > 0.18:
-            floors = [1, 2, 2, 3][int(h * 4)]
+        H = float(measured[k])
+        if np.isfinite(H) and H >= 2.2:
+            height = min(H, 45.0)
+            n_meas += 1
         else:
-            floors = [1, 1, 1, 2][int(h * 4)]
-        if area < 30:
-            floors = 1.0
-        elif area < 60:
-            floors = min(floors, 2.0)
-        style = 2 if area > 600 and floors <= 2 else 0
-        if style == 0 and floors == 1 and area < 260 and h2 < (0.65 if b < 0.18 else 0.3 if b < 0.35 else 0.1):
-            style = 4
+            if nf[k]:
+                floors = float(nf[k])
+            elif hh[k]:
+                floors = max(1.0, round(hh[k] / 3.1))
+            elif area > 600:
+                floors = 2.0
+            elif b > 0.35:
+                floors = [1, 2, 2, 3, 3, 4][int(h * 6)]
+            elif b > 0.18:
+                floors = [1, 2, 2, 3][int(h * 4)]
+            else:
+                floors = [1, 1, 1, 2][int(h * 4)]
+            if area < 30:
+                floors = 1.0
+            elif area < 60:
+                floors = min(floors, 2.0)
+            height = floors * 3.1 + 0.7
+        storeys = max(1, round((height - 0.7) / 3.1))
         rects = fit_rects(g)
+        style = 2 if area > 600 and height < 9 else 0
+        red = redness(g)
+        if style == 0 and storeys == 1 and area < 260:
+            reds.append(red)
+            if red > TILE_RED:
+                style = 4
+        if style == 4:
+            # the measured height is the ridge: walls below a roof rising about half the half-width
+            half = min(min(w, dd) for (_, _, w, dd, _) in rects) / 2
+            height = max(2.6, height - min(2.4, (half + 0.5) * 0.47))
         if style == 0 and b > 0.12 and area < 500:
             cpt = g.centroid
             near = [(main[j]['g'].distance(cpt), j) for j in mtree.query(cpt.buffer(26))]
@@ -723,16 +770,23 @@ def footprints(chains, depot):
                         fixed.append((cx, cz, w, dd, rot))
                     rects = fixed
         kinds[style] += 1
-        fl[int(floors)] += 1
+        fl[storeys] += 1
         n_b += 1
+        floors = max(0.6, (height - 0.7) / 3.1)  # the game's height is floors x 3.1 m + 0.7 m
         for (cx, cz, w, dd, rot) in rects:
             lat, lon = unproj(cx, cz)
             a, bq = round(lat * Q), round(lon * Q)
             rot = math.atan2(math.sin(rot), math.cos(rot))
             out += [a - plat, bq - plon, round(w * 10), round(dd * 10), round(rot * 1000), round(floors * 10), style]
             plat, plon = a, bq
-    print('footprints', n_b, 'buildings as', len(out) // 7, 'rectangles; kinds', dict(kinds), 'floors', dict(sorted(fl.items())))
+    print('footprints', n_b, f'buildings ({len(add)} added from the 2023 map, {n_meas} with measured heights) as', len(out) // 7, 'rectangles; kinds', dict(kinds), 'storeys', dict(sorted(fl.items())),
+          'roof redness over ground p25/50/75/90', np.round(np.percentile(reds, [25, 50, 75, 90]), 3) if reds else None)
     return out
+
+
+# a single-storey roof this much redder (red over green) than the ground around it on the
+# satellite image is clay tile
+TILE_RED = 0.03
 
 
 def built_share(geoms, cell=50):
@@ -831,6 +885,123 @@ def rasters_out():
     )
 
 
+
+# ------------------------------------------------------------------ hi-res: every tree, every building's height
+HRES = 1e-5  # degrees: about 1.04 m east-west and 1.1 m north-south here
+
+
+def hires_grid(names, band, nodata=None, resampling='bilinear'):
+    """a raster from the cache warped onto a lat/lon grid over the bounds at HRES (NaN where none)"""
+    import rasterio
+    from rasterio.transform import from_origin
+    from rasterio.warp import Resampling, reproject
+    nx, ny = round((E - W) / HRES), round((N - S) / HRES)
+    out = np.full((ny, nx), np.nan, np.float32)
+    for name in names:
+        tmp = np.full((ny, nx), np.nan, np.float32)
+        with rasterio.open(os.path.join(CACHE, name)) as r:
+            reproject(rasterio.band(r, band), tmp, src_nodata=nodata, dst_transform=from_origin(W, N, HRES, HRES),
+                      dst_crs='EPSG:4326', dst_nodata=np.nan, resampling=getattr(Resampling, resampling))
+        out = np.where(np.isnan(out), tmp, out)
+    return out
+
+
+def hires_shape():
+    return round((N - S) / HRES), round((E - W) / HRES)
+
+
+def trees_out():
+    """
+    Every tree from the 1 m canopy height map: crowns found as the local tops of the canopy and
+    the ground each top drains (watershed). A crown up to 6 m across its radius is one tree, its
+    height the top of the canopy there; bigger closed canopies (the orchards and groves) are
+    planted on a 7 m grid inside their real outline, each tree as tall as the canopy above it.
+    """
+    from scipy import ndimage as ndi
+    from skimage.feature import peak_local_max
+    from skimage.segmentation import watershed
+    chm = np.nan_to_num(hires_grid(['chm.tif'], 1, resampling='bilinear'), nan=0.0)
+    mx = KX * HRES
+    mz = KY * HRES
+    cs = ndi.gaussian_filter(chm, 0.8)
+    mask = cs >= 2.0
+    lab, _ = ndi.label(mask)
+    peaks = peak_local_max(cs, min_distance=3, threshold_abs=2.5, labels=lab)
+    markers = np.zeros(cs.shape, np.int32)
+    markers[tuple(peaks.T)] = np.arange(1, len(peaks) + 1)
+    seg = watershed(-cs, markers, mask=mask)
+    ids = np.arange(1, len(peaks) + 1)
+    area = ndi.sum(np.ones_like(cs), seg, ids) * mx * mz
+    top = ndi.maximum(chm, seg, ids)
+    rad = np.sqrt(area / math.pi)
+    single = rad <= 6
+    J, I = list(peaks[single, 0]), list(peaks[single, 1])
+    H, R = list(top[single]), list(rad[single])
+    # closed canopy: a 7 m lattice inside the big crowns
+    big = np.zeros(len(ids) + 1, bool)
+    big[1:] = ~single
+    sj, si = round(7 / mz), round(7 / mx)
+    lj, li = np.mgrid[sj // 2:cs.shape[0]:sj, si // 2:cs.shape[1]:si]
+    lj, li = lj.ravel(), li.ravel()
+    on = big[seg[lj, li]] & (cs[lj, li] > 2.5)
+    hmax = ndi.maximum_filter(chm, size=5)
+    J += list(lj[on])
+    I += list(li[on])
+    H += list(hmax[lj[on], li[on]])
+    R += [3.8] * int(on.sum())
+    J, I, H, R = (np.array(a) for a in (J, I, H, R))
+    o = np.lexsort((I, J))
+    J, I, H, R = J[o], I[o], H[o], R[o]
+    dj = np.diff(J, prepend=0).astype(np.uint16)
+    enc = lambda a: base64.b64encode(zlib.compress(np.ascontiguousarray(a).tobytes(), 9)).decode()
+    print('trees', len(J), f'({int(single.sum())} single crowns, {int(on.sum())} in closed canopy)',
+          'height p10/50/90', np.round(np.percentile(H, [10, 50, 90]), 1), 'canopy share', round(float(mask.mean()), 3))
+    return dict(west=W, north=N, res=HRES, n=int(len(J)), dj=enc(dj), i=enc(I.astype(np.uint16)),
+                h=enc(np.clip(np.round(H * 4), 0, 255).astype(np.uint8)), r=enc(np.clip(np.round(R * 10), 5, 255).astype(np.uint8)))
+
+
+def building_heights(ll_geoms):
+    """
+    Measured heights (Google Open Buildings 2.5D, mid-2023) for footprints given in lon/lat: the
+    70th percentile of the height where the map sees a building, inside the footprint grown by
+    1.5 m (the two surveys can be a few metres apart). NaN where it sees none. Also returns the
+    buildings it sees that no footprint has, as lon/lat polygons with their heights.
+    """
+    import rasterio.features as rf
+    from rasterio.transform import from_origin
+    from scipy import ndimage as ndi
+    tr = from_origin(W, N, HRES, HRES)
+    shape = hires_shape()
+    obp = hires_grid(['ob_n.tif', 'ob_s.tif'], 3, nodata=-99.0)
+    obh = hires_grid(['ob_n.tif', 'ob_s.tif'], 2, nodata=-99.0)
+    seen = np.nan_to_num(obp, nan=0) > 0.5
+    pad = 1.5 / KY
+    lab = rf.rasterize(((g.buffer(pad), k + 1) for k, g in enumerate(ll_geoms) if g is not None and not g.is_empty),
+                       out_shape=shape, transform=tr, dtype='int32')
+    sel = seen & (lab > 0)
+    labs, hs = lab[sel], obh[sel]
+    o = np.argsort(labs, kind='stable')
+    labs, hs = labs[o], hs[o]
+    heights = np.full(len(ll_geoms), np.nan)
+    if len(labs):
+        cut = np.flatnonzero(np.diff(labs)) + 1
+        for grp_l, grp_h in zip(np.split(labs, cut), np.split(hs, cut)):
+            grp_h = grp_h[~np.isnan(grp_h)]
+            if len(grp_h) >= 4:
+                heights[grp_l[0] - 1] = float(np.percentile(grp_h, 70))
+    # buildings seen in 2023 well away from every footprint
+    near = rf.rasterize(((g.buffer(4 / KY), 1) for g in ll_geoms if g is not None and not g.is_empty), out_shape=shape, transform=tr, dtype='uint8') == 1
+    new = ndi.binary_opening(seen & ~near, iterations=2)
+    extra = []
+    blobs, nb = ndi.label(new)
+    if nb:
+        hmed = ndi.labeled_comprehension(obh, blobs, np.arange(1, nb + 1), lambda v: np.nanpercentile(v, 70) if np.isfinite(v).any() else np.nan, float, np.nan)
+        for geom, val in rf.shapes(blobs.astype(np.int32), mask=new, transform=tr):
+            poly = shapely.geometry.shape(geom)
+            extra.append((poly, float(hmed[int(val) - 1])))
+    return heights, extra
+
+
 # ------------------------------------------------------------------ main
 def main():
     edges, rails = load_edges()
@@ -896,6 +1067,7 @@ def main():
         buildings=density_grid(),
     )
     out['footprints'] = footprints(chains, depot)
+    out['trees'] = trees_out()
     towns, marks = towns_and_landmarks()
     out['towns'], out['landmarks'] = towns, marks
     out.update(rasters_out())

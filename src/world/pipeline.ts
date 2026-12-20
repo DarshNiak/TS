@@ -78,6 +78,8 @@ export interface Footprint {
 export interface World {
   /** real building footprints */
   footprints: Footprint[];
+  /** every real tree (1 m canopy height map): x, z, height of the top, crown radius — 4 per tree */
+  trees: Float32Array;
   landmarks: Landmark[];
   places: Place[];
   roads: Road[];
@@ -134,6 +136,7 @@ interface RealData {
   footprints: number[];
   towns: { id: string; en: string; hi: string; gu: string; at: LatLon; kind: 'town' | 'village'; radius: number }[];
   landmarks: { k: Landmark['k']; at: LatLon }[];
+  trees: { west: number; north: number; res: number; n: number; dj: string; i: string; h: string; r: string };
   /** rasters on lat/lon grids (rows from the north), zlib + base64 */
   cover: LatGrid & { wc: string };
   colour: LatGrid & { rgb: string };
@@ -720,8 +723,22 @@ function buildWorld(data: RealData): World {
   }
   const landmarks: Landmark[] = data.landmarks.map((m) => ({ k: m.k, ...project(m.at) }));
 
+  // ---- every real tree ----
+  const trees = new Float32Array(data.trees.n * 4);
+  {
+    const T = data.trees;
+    const u16 = (b: string) => { const a = inflate(b); return new Uint16Array(a.buffer, a.byteOffset, a.byteLength / 2); };
+    const dj = u16(T.dj), ii = u16(T.i), hh = inflate(T.h), rr = inflate(T.r);
+    let j = 0;
+    for (let k = 0; k < T.n; k++) {
+      j += dj[k];
+      const p = project([T.north - (j + 0.5) * T.res, T.west + (ii[k] + 0.5) * T.res]);
+      trees[k * 4] = p.x; trees[k * 4 + 1] = p.z; trees[k * 4 + 2] = hh[k] / 4; trees[k * 4 + 3] = rr[k] / 10;
+    }
+  }
+
   return {
-    footprints, landmarks,
+    footprints, trees, landmarks,
     places, roads, nodes, rail: data.rail.map((p) => resample(decode(p, Q), 8)),
     sea: outline(sea, 6, 4000), water: outline(inland, 3, 300),
     bounds, tiles, alias,

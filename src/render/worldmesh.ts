@@ -693,13 +693,13 @@ export class WorldView implements TileView {
     type Item = { m: THREE.Matrix4; c: THREE.Color };
     const blocks = Array.from({ length: 4 }, () => [[], [], [], []] as Item[][]);
     const q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
-    for (let k = 0; k < tr.length; k += 5) {
+    for (let k = 0; k < tr.length; k += 6) {
       if (this.treeShare < 1 && hash1(k, 3) > this.treeShare) continue;
-      const [x, y, z, s, kind] = tr.slice(k, k + 5);
+      const [x, y, z, s, sy, kind] = tr.slice(k, k + 6);
       const bi = Math.min(1, Math.max(0, Math.floor((x - t.x0) / B))), bj = Math.min(1, Math.max(0, Math.floor((z - t.z0) / B)));
       const ox = t.x0 + (bi + 0.5) * B, oz = t.z0 + (bj + 0.5) * B;
       q.setFromAxisAngle(up, hash1(k) * Math.PI * 2);
-      const m = new THREE.Matrix4().compose(new THREE.Vector3(x - ox, y - 0.1, z - oz), q, new THREE.Vector3(s, s * (0.9 + 0.2 * hash1(k, 7)), s));
+      const m = new THREE.Matrix4().compose(new THREE.Vector3(x - ox, y - 0.1, z - oz), q, new THREE.Vector3(s, sy, s));
       const g = 0.75 + 0.4 * hash1(k, 5);
       // oleanders: dark green, every few in flower (pink, white or red)
       const bloom = [[0.85, 0.35, 0.55], [0.9, 0.85, 0.85], [0.75, 0.2, 0.25]][Math.floor(hash1(k, 9) * 3)];

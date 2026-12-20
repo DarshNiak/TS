@@ -14,7 +14,7 @@ import { RANK } from './profiles';
 
 export { tileHeights, tileKey, unb64 } from './codec';
 
-export const TILE_VERSION = 3;
+export const TILE_VERSION = 4;
 
 export interface RoadPiece {
   id: string;
@@ -75,7 +75,7 @@ export interface TileData {
   buildings: number[];
   /** the same for buildings set back from every road (drawn, not solid) */
   fill: number[];
-  /** x, y, z, scale, kind (0 broadleaf, 1 palm, 2 orchard, 3 shrub) — 5 per tree */
+  /** x, y, z, crown scale across, scale up, kind (0 broadleaf, 1 palm, 2 orchard, 3 shrub) — 6 per tree */
   trees: number[];
   /** railway pieces: x, y, z per point, every 8 m */
   rail: number[][];
@@ -264,49 +264,45 @@ function makeProps(w: World): Props {
     }
   }
 
-  // --- trees: roadside avenues, orchards, parks, palms by the sea, and trees scattered over the fields
-  const treeOk = (x: number, z: number, rad: number) => {
-    if (!roadClear(x, z, VERGE + 2.5 + rad)) return false;
-    if (w.waterDist(x, z) < 5 || w.coastDist(x, z) < 25) return false;
-    if (w.inYard(x, z, 8) || !nodeClear(x, z, 4) || !railClear(x, z, 6)) return false;
-    let free = true;
-    rectCells(x, z, rad, rad, 0, (k) => { if (occ.has(k)) free = false; });
-    return free;
+  // --- trees: every real tree from the 1 m canopy height map, as tall and as wide as it is.
+  // A crown can hang over a road or a roof; its trunk cannot stand on one: a trunk on the paving
+  // moves to the road's edge, one inside a building is left out.
+  const addTree = (x: number, z: number, sxz: number, sy: number, kind: number) => {
+    trees.push([r1(x), r2(w.terrain(x, z)), r1(z), r2(sxz), r2(sy), kind]);
   };
-  const addTree = (x: number, z: number, scale: number, kind: number) => {
-    rectCells(x, z, 1, 1, 0, (k) => { occ.add(k); });
-    trees.push([r1(x), r2(w.terrain(x, z)), r1(z), r2(scale), kind]);
-  };
-  // avenues: big shade trees (neem, rain trees) along the state highways and district roads out of town
-  const b = w.bounds;
-  for (const road of w.roads) {
-    if (RANK[road.cls] < RANK.town) continue;
-    for (const side of [1, -1]) for (let i = 0; i < road.pts.length - 1; i += 2 + (i % 3)) {
-      if (rng.next() > (road.cls === 'sh' ? 0.6 : 0.4)) continue;
-      const pt = road.pts[i];
-      if (w.density(pt.x, pt.z) > 0.08) continue;
-      const l = left(headingOf(road.pts[i], road.pts[i + 1]));
-      const off = road.prof.half + VERGE + rng.range(2.5, 5);
-      const x = pt.x + l.x * off * side, z = pt.z + l.z * off * side;
-      if (treeOk(x, z, 1.5)) addTree(x, z, rng.range(1.0, 1.5), 0);
+  const RT = w.trees;
+  for (let k = 0; k < RT.length; k += 4) {
+    let x = RT[k], z = RT[k + 1];
+    const h = RT[k + 2];
+    let r = RT[k + 3];
+    if (h < 1.5) continue;
+    const near = nearestRoad(x, z, 14);
+    if (near && near.d < near.road.prof.half + VERGE + 0.8) {
+      const a = near.road.pts[near.i], c = near.road.pts[Math.min(near.i + 1, near.road.pts.length - 1)];
+      const L = Math.hypot(c.x - a.x, c.z - a.z) || 1;
+      const nx = -(c.z - a.z) / L, nz = (c.x - a.x) / L;
+      const side = (x - a.x) * nx + (z - a.z) * nz >= 0 ? 1 : -1;
+      const along = ((x - a.x) * (c.x - a.x) + (z - a.z) * (c.z - a.z)) / L;
+      const off = near.road.prof.half + VERGE + 1;
+      x = a.x + ((c.x - a.x) / L) * along + nx * off * side;
+      z = a.z + ((c.z - a.z) / L) * along + nz * off * side;
+      if (!roadClear(x, z, VERGE + 0.6)) continue;
     }
-  }
-  // orchards, woods and village trees where the land cover has trees: one tree in most 10 m
-  // squares (a closed canopy, as on the satellite image), set out in rows in the big orchards
-  for (let gx = b.x0; gx < b.x1; gx += 10) for (let gz = b.z0; gz < b.z1; gz += 10) {
-    const cv = w.cover(gx + 5, gz + 5);
-    if (cv !== COVER.trees && cv !== COVER.mangrove) {
-      // a few trees on the field edges and by the houses
-      if (cv === COVER.crops && rng.next() < 0.025) { const x = gx + rng.range(0, 10), z = gz + rng.range(0, 10); if (treeOk(x, z, 1.5)) addTree(x, z, rng.range(0.8, 1.3), 0); }
-      else if (cv === COVER.built && rng.next() < 0.06) { const x = gx + rng.range(0, 10), z = gz + rng.range(0, 10); if (treeOk(x, z, 1)) addTree(x, z, rng.range(0.85, 1.2), rng.next() < 0.55 ? 1 : 0); }
-      continue;
-    }
-    if (rng.next() > 0.82) continue;
-    const x = gx + 5 + rng.range(-2.2, 2.2), z = gz + 5 + rng.range(-2.2, 2.2);
-    if (!treeOk(x, z, 1.2)) continue;
-    // mostly chikoo and mango (round, dense), some big shade trees, coconut palms near houses
-    const k = rng.next(), nearHouses = w.density(x, z) > 0.03;
-    addTree(x, z, k < 0.75 ? rng.range(0.95, 1.35) : rng.range(1.1, 1.6), k < 0.75 ? 2 : nearHouses && k > 0.9 ? 1 : 0);
+    if (w.waterDist(x, z) < 1 || w.inYard(x, z, 4) || !railClear(x, z, 4) || !nodeClear(x, z, 1)) continue;
+    // a crown reaches no more than 1.5 m over the paving (trucks pass under the rest)
+    const edge = nearestRoad(x, z, 14);
+    if (edge) r = Math.min(r, Math.max(1.2, edge.d - edge.road.prof.half + 1.5));
+    let inside = false;
+    rectCells(x, z, 0.3, 0.3, 0, (c) => { if (occ.has(c)) inside = true; });
+    if (inside) continue;
+    // kinds by shape: a tall crown no wider than a palm's is a coconut or areca palm; a low bush
+    // a shrub; up to 10 m the round chikoo and mango of the orchards; above that the big shade trees
+    // (a crown is never flatter than 0.6 of its width: the low ones are young trees, not discs)
+    const tree = (sxz: number, sy: number, kind: number) => addTree(x, z, sxz, Math.max(sy, sxz * 0.6), kind);
+    if (h >= 8 && r <= 2.4) { const s = Math.min(1.7, Math.max(0.7, h / 8)); addTree(x, z, s, s, 1); }
+    else if (h < 3.2 && r < 2) tree(r / 0.9, h / 1.4, 3);
+    else if (h < 10) tree(r / 3, h / 5.74, 2);
+    else tree(r / 2.6, h / 6.68, 0);
   }
 
   // --- signs at the junctions of the bigger roads: each approach lists where each exit goes

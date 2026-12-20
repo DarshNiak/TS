@@ -93,11 +93,37 @@ def rasters():
     print('rasters', wc.shape, 'land cover classes', sorted(set(np.unique(wc).tolist())))
 
 
+# 1 m canopy height (Meta and World Resources Institute, from Maxar imagery 2018-2020; CC BY 4.0),
+# one zoom-9 quadkey tile covers the whole box
+CHM_URL = 'https://dataforgood-fb-data.s3.amazonaws.com/forests/v1/alsgedi_global_v6_float/chm/123300113.tif'
+# Google Open Buildings 2.5D Temporal (CC BY 4.0): building presence and height at 0.5 m, mid-2023,
+# UTM 43N tiles of 12.5 km
+OB_URLS = {
+    'ob_n.tif': 'https://storage.googleapis.com/open-buildings-temporal-data/v1/geotiffs/3be0c_2023_06_30/tile_htemiR_glpU.tif',
+    'ob_s.tif': 'https://storage.googleapis.com/open-buildings-temporal-data/v1/geotiffs/3be0c_2023_06_30/tile__iG-dyZ4H88.tif',
+}
+
+
+def hires():
+    """download the canopy height and building height rasters (about 750 MB) into the cache"""
+    import urllib.request
+    for name, url in [('chm.tif', CHM_URL), *OB_URLS.items()]:
+        path = os.path.join(CACHE, name)
+        if os.path.exists(path):
+            continue
+        t0 = time.time()
+        urllib.request.urlretrieve(url, path + '.part')
+        os.replace(path + '.part', path)
+        print(name, round(os.path.getsize(path) / 1e6), 'MB in', round(time.time() - t0), 's')
+
+
 if __name__ == '__main__':
     os.makedirs(CACHE, exist_ok=True)
-    want = sys.argv[1:] or list(THEMES) + ['rasters']
+    want = sys.argv[1:] or list(THEMES) + ['rasters', 'hires']
     if 'rasters' in want:
         rasters()
+    if 'hires' in want:
+        hires()
     for name, (theme, cols) in THEMES.items():
         if name not in want:
             continue
