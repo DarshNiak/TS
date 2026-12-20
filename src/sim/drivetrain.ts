@@ -185,8 +185,10 @@ export function stepDrivetrain(s: DrivetrainState, spec: TruckSpec, input: Drive
   // ---- automatic gearbox decisions
   if (s.mode === 'auto' && s.running && s.shifting <= 0 && s.gear > 0) {
     const driven = drivenRpm(spec, s.gear, input.wheelSpeed);
-    const upAt = 1350 + 600 * input.throttle;
-    const downAt = 850 + 350 * input.throttle;
+    // shift points for a truck diesel; small high-revving engines (the pickups) shift later, in proportion
+    const rev = Math.max(1, E.governed / 2600);
+    const upAt = (1350 + 600 * input.throttle) * rev;
+    const downAt = (850 + 350 * input.throttle) * rev;
     const start = spec.gearbox.autoStartGear;
     if (s.gear < top && driven > upAt) {
       const after = driven * (spec.gearbox.ratios[s.gear] / spec.gearbox.ratios[s.gear - 1]);

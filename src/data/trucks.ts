@@ -28,6 +28,13 @@ export interface TruckLook {
   cabHalf: number;
   /** a painted "crown" on the body front, over the cab roof (classic Indian goods trucks) */
   crown: boolean;
+  /**
+   * shrink the whole cab about its front face at ground level (small pickups: about 0.5).
+   * cabHalf is still the real half width; cabFront, cabLift stay in metres. Default 1.
+   */
+  cabScale?: number;
+  /** single rear tyres (small pickups) instead of duals */
+  singleRear?: boolean;
 }
 
 export interface TruckSpec {
@@ -59,7 +66,7 @@ export interface TruckSpec {
   frontAxle: number;
   /** centre of the rear axle group (used for the steering geometry) */
   rearAxle: number;
-  /** the rear axles themselves: one, or two for a tandem (10-wheeler), all with dual tyres */
+  /** the rear axles themselves: one, or two for a tandem (10-wheeler); dual tyres unless look.singleRear */
   rearAxles: number[];
   /** how many of the rear axles are driven (4x2 / 6x2: 1, 6x4: 2) */
   drivenAxles: number;
@@ -310,7 +317,100 @@ export const GAJA: TruckSpec = {
 };
 
 /** Every truck in the garage, the default first. */
-export const TRUCKS: TruckSpec[] = [SARATHI, BHIM, VAYU, GAJA];
+/**
+ * "RTE Chhota 07": the little 4-wheeler mini truck that does the local runs between the
+ * villages: 0.75 t on a steel drop-side deck, a 700 cc two-cylinder diesel under the seats,
+ * 12-inch wheels, single tyres at the back. Original design of the class.
+ */
+export const CHHOTA: TruckSpec = {
+  id: 'chhota-07',
+  name: 'RTE Chhota 07',
+  kind: 'rigid',
+  blurb: 'Mini truck for local runs · 0.75 t payload · 4-speed · 20 hp',
+  payload: 750,
+  bed: { x0: -2.05, x1: 0.48, floor: 0.78, sides: 0.4, width: 1.5, style: 'steel' },
+  look: { paint: 0xf4f4f0, accent: 0x2d7d46, cabFront: 1.65, cabLift: 0, cabHalf: 0.74, crown: false, cabScale: 0.5, singleRear: true },
+  mass: 900,
+  body: { length: 3.8, height: 1.0, width: 1.5 },
+  colliders: [
+    { x0: -2.05, x1: 1.76, h0: 0.3, h1: 0.78, width: 1.5 }, // chassis, deck floor, bumper
+    { x0: 0.58, x1: 1.65, h0: 0.78, h1: 1.83, width: 1.48 }, // cab
+    { x0: -2.05, x1: 0.48, h0: 0.78, h1: 1.18, width: 1.5 }, // drop sides
+  ],
+  comHeight: 0.62,
+  frontAxle: 1.1,
+  rearAxle: -1.0,
+  rearAxles: [-1.0],
+  drivenAxles: 1,
+  track: 1.3,
+  wheelRadius: 0.27,
+  suspension: { rest: 0.2, travel: 0.14, stiffness: 38, compression: 3.5, relaxation: 5.8 },
+  grip: 1.0,
+  maxSteer: 0.6,
+  engine: {
+    idle: 850, governed: 3200, cutoff: 3500, stall: 550,
+    torque: [
+      { rpm: 0, nm: 18 }, { rpm: 850, nm: 30 }, { rpm: 1500, nm: 42 }, { rpm: 1800, nm: 45 },
+      { rpm: 2600, nm: 45 }, { rpm: 3200, nm: 38 }, { rpm: 3500, nm: 26 },
+    ],
+    inertia: 0.12, frictionA: 1.5, frictionB: 0.0012,
+  },
+  gearbox: { ratios: [4.14, 2.29, 1.4, 1.0], reverse: 4.0, finalDrive: 4.5, efficiency: 0.9, shiftTime: 0.3, autoStartGear: 1 },
+  clutchCapacity: 1.6,
+  brakeDecel: 6.5,
+  brakeFront: 0.62,
+  dragArea: 1.6,
+  rolling: 0.012,
+  speedLimit: 70,
+};
+
+/**
+ * "RTE Saathi 10": the 1-tonne pickup a size up: longer deck, a 900 cc two-cylinder diesel,
+ * 5-speed, 13-inch wheels, single tyres at the back. Original design of the class.
+ */
+export const SAATHI: TruckSpec = {
+  id: 'saathi-10',
+  name: 'RTE Saathi 10',
+  kind: 'rigid',
+  blurb: 'Pickup for local transport · 1 t payload · 5-speed · 26 hp',
+  payload: 1000,
+  bed: { x0: -2.25, x1: 0.62, floor: 0.82, sides: 0.45, width: 1.56, style: 'steel' },
+  look: { paint: 0xc8202a, accent: 0xf2f2ee, cabFront: 1.9, cabLift: -0.05, cabHalf: 0.78, crown: false, cabScale: 0.53, singleRear: true },
+  mass: 1100,
+  body: { length: 4.3, height: 1.05, width: 1.56 },
+  colliders: [
+    { x0: -2.25, x1: 2.02, h0: 0.32, h1: 0.82, width: 1.56 }, // chassis, deck floor, bumper
+    { x0: 0.77, x1: 1.9, h0: 0.82, h1: 1.9, width: 1.54 }, // cab
+    { x0: -2.25, x1: 0.62, h0: 0.82, h1: 1.27, width: 1.56 }, // drop sides
+  ],
+  comHeight: 0.65,
+  frontAxle: 1.25,
+  rearAxle: -1.0,
+  rearAxles: [-1.0],
+  drivenAxles: 1,
+  track: 1.36,
+  wheelRadius: 0.29,
+  suspension: { rest: 0.21, travel: 0.15, stiffness: 38, compression: 3.5, relaxation: 5.8 },
+  grip: 1.0,
+  maxSteer: 0.6,
+  engine: {
+    idle: 800, governed: 3600, cutoff: 3900, stall: 520,
+    torque: [
+      { rpm: 0, nm: 24 }, { rpm: 800, nm: 38 }, { rpm: 1400, nm: 54 }, { rpm: 1800, nm: 60 },
+      { rpm: 2600, nm: 60 }, { rpm: 3600, nm: 50 }, { rpm: 3900, nm: 32 },
+    ],
+    inertia: 0.14, frictionA: 1.8, frictionB: 0.0012,
+  },
+  gearbox: { ratios: [4.4, 2.5, 1.55, 1.12, 0.9], reverse: 4.2, finalDrive: 4.88, efficiency: 0.9, shiftTime: 0.3, autoStartGear: 1 },
+  clutchCapacity: 1.6,
+  brakeDecel: 6.5,
+  brakeFront: 0.62,
+  dragArea: 1.7,
+  rolling: 0.012,
+  speedLimit: 80,
+};
+
+export const TRUCKS: TruckSpec[] = [SARATHI, BHIM, VAYU, GAJA, SAATHI, CHHOTA];
 export const truckById = (id: string | null | undefined): TruckSpec => TRUCKS.find((t) => t.id === id) ?? SARATHI;
 
 /** Loads for rigid trucks: how full they fill the truck, and how they look on the bed. */

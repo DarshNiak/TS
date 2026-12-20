@@ -1,7 +1,7 @@
 // Rigid goods trucks (no trailer): each one settles, drives, turns and brakes, empty and full,
 // and the rigid job loop loads in one bay and unloads in another.
 import { beforeAll, describe, expect, it } from 'vitest';
-import { BHIM, GAJA, TRUCKS, VAYU, type TruckSpec } from '../src/data/trucks';
+import { BHIM, CHHOTA, GAJA, SAATHI, TRUCKS, VAYU, type TruckSpec } from '../src/data/trucks';
 import { BAY_HEADING, YARD } from '../src/data/yard';
 import { createWorld, GROUND_Y, initPhysics } from '../src/sim/physics';
 import { Truck, type DriveControls } from '../src/sim/truck';
@@ -40,13 +40,13 @@ describe('truck specs', () => {
       else {
         expect(s.bed && s.payload > 0).toBeTruthy();
         expect(s.bed!.x0).toBeLessThan(Math.min(...s.rearAxles));
-        expect(s.look.cabFront - 2.15).toBeGreaterThan(s.bed!.x1 - 0.2); // cab clear of the body
+        expect(s.look.cabFront - 2.15 * (s.look.cabScale ?? 1)).toBeGreaterThan(s.bed!.x1 - 0.2); // cab clear of the body
       }
     }
   });
 });
 
-describe.each([VAYU, BHIM, GAJA])('$name', (spec) => {
+describe.each([VAYU, BHIM, GAJA, SAATHI, CHHOTA])('$name', (spec) => {
   it('settles on all its wheels', () => {
     const w = setup(spec);
     drive(w, 3, { parkingBrake: true });
@@ -63,9 +63,9 @@ describe.each([VAYU, BHIM, GAJA])('$name', (spec) => {
       drive(w, 2, { parkingBrake: true });
       expect(w.truck.body.mass()).toBeCloseTo(spec.mass + load, -1);
       requestGear(w.truck.dt, spec, spec.gearbox.autoStartGear, 1, []);
-      const tilt = drive(w, 60, { throttle: 1 });
-      expect(kmh(w.truck)).toBeGreaterThan(load ? 70 : 76);
-      expect(kmh(w.truck)).toBeLessThan(82);
+      const tilt = drive(w, 90, { throttle: 1 }); // (the little pickups take their time when loaded)
+      expect(kmh(w.truck)).toBeGreaterThan(spec.speedLimit - (load ? 10 : 4));
+      expect(kmh(w.truck)).toBeLessThan(spec.speedLimit + 2);
       expect(Math.abs(w.truck.pose().z)).toBeLessThan(2);
       expect(tilt).toBeLessThan(0.08);
       // slow down, then a steady turn at about 25 km/h stays upright
@@ -120,6 +120,28 @@ describe('rigid job loop', () => {
     expect(s.job.n).toBe(1);
     expect(s.job.stage).toBe('pickup');
     expect(s.job.cargo.id).not.toBe(j.cargo.id);
+  });
+
+  it('the pickups carry small loads that fit their payload and deck', () => {
+    for (const spec of [SAATHI, CHHOTA]) {
+      const s = new Session(spec, DT);
+      expect(s.trailer).toBeNull();
+      for (let n = 0; n < 4; n++) {
+        const j = s.job;
+        expect(j.cargo.mass).toBeGreaterThan(0);
+        expect(j.cargo.mass).toBeLessThanOrEqual(spec.payload);
+        expect(j.cargo.com.height).toBeLessThanOrEqual(spec.bed!.sides);
+        park(s, j.load!);
+        expect(run(s, 1)).toContain('loaded');
+        park(s, j.bay);
+        expect(run(s, 1)).toContain('delivered');
+        s.step(raw(), [{ k: 'nextJob' }]);
+      }
+      // small and light: well under the big trucks
+      expect(spec.mass + spec.payload).toBeLessThan(2500);
+      expect(spec.body.length).toBeLessThan(4.5);
+      expect(spec.look.singleRear).toBe(true);
+    }
   });
 
   it('a rigid truck cannot couple', () => {

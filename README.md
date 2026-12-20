@@ -110,11 +110,15 @@ own, not real brands):
 | RTE Bhim 1618 | `bhim-1618` | classic 6-tyre goods truck: painted wooden body, crown over the cab | 9.8 t | 180 hp, 6-speed |
 | RTE Vayu 1109 | `vayu-1109` | light 6-tyre truck with a low steel body | 7 t | 140 hp, 6-speed |
 | RTE Gaja 2820 | `gaja-2820` | 10-tyre 6x4 with a long steel body (tandem driven rear axles) | 19 t | 250 hp, 9-speed |
+| RTE Saathi 10 | `saathi-10` | 1-tonne pickup for local transport: steel drop-side deck, single rear tyres | 1 t | 26 hp 900 cc two-cylinder, 5-speed, 80 km/h |
+| RTE Chhota 07 | `chhota-07` | 4-wheel mini truck for village runs: small cab-over, 12-inch wheels | 0.75 t | 20 hp 700 cc two-cylinder, 4-speed, 70 km/h |
 
 A rigid truck has no trailer. Its job: reverse into the marked loading bay and set the parking
 brake to load (rice sacks, Valsad mango crates, cotton bales or cement bags fill part or all of
 the payload, and show on the bed), then reverse into the delivery bay and park to unload. The
 load is real mass on the truck: a full Gaja pulls away slowly and needs much longer to stop.
+The two pickups do the same jobs at their own size (a few hundred kilos of sacks or crates), and
+take their time getting to top speed when full.
 
 ## Controls
 

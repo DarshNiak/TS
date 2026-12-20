@@ -83,7 +83,7 @@ export class Session {
     if (!this.rigid) return { n, cargo: CARGOS[n % CARGOS.length], load: null, bay, stage: 'pickup', startTick: this.tick, result: null };
     const l = RIGID_LOADS[n % RIGID_LOADS.length], bed = this.spec.bed!;
     const cargo: Cargo = {
-      id: l.id, name: l.name, mass: Math.round((this.spec.payload * l.share) / 100) * 100, look: l.look,
+      id: l.id, name: l.name, mass: Math.min(this.spec.payload, Math.round((this.spec.payload * l.share) / 100) * 100), look: l.look,
       com: { x: (bed.x0 + bed.x1) / 2, height: Math.min(0.7, bed.sides / 2) }, fragility: l.fragility,
     };
     // load where the last job did not end, so the next job never starts already parked

@@ -183,7 +183,7 @@ async function rigid(browser) {
   const cards = await page.locator('#garage .truck').count();
   const on = await page.locator('#garage .truck.on b').textContent();
   await page.screenshot({ path: path.join(out, 'garage.png') });
-  if (cards !== 4) fail.push(`rigid: garage shows ${cards} trucks`);
+  if (cards !== 6) fail.push(`rigid: garage shows ${cards} trucks`);
   if (on !== 'RTE Gaja 2820') fail.push(`rigid: garage marks ${on} as current`);
   await page.keyboard.press('KeyG');
   const info = await page.evaluate(() => ({ trailer: !!window.__session.trailer, wheels: window.__session.truck.wheels().length }));

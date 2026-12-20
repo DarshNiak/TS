@@ -76,6 +76,11 @@ export class CameraRig {
     }, { passive: true });
   }
 
+  /** start the chase camera closer behind a small vehicle (the pickups) */
+  fitTo(length: number): void {
+    if (length < 5) this.dist = 8.5;
+  }
+
   cycle(): CamMode {
     this.mode = MODES[(MODES.indexOf(this.mode) + 1) % MODES.length];
     this.yaw = 0;

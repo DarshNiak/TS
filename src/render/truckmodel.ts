@@ -1,6 +1,6 @@
 // Every truck in the garage, built from simple shapes in the physics body frame (origin =
 // centre of mass, +x forward, +y up, +z right). One cab-over, right-hand-drive cab design is
-// moved, narrowed and painted per truck (TruckSpec.look). A tractor unit gets the fifth wheel;
+// moved, narrowed, painted and (for the small pickups) shrunk per truck (TruckSpec.look). A tractor unit gets the fifth wheel;
 // a rigid truck gets its cargo body (painted wooden planks with a crown over the cab, or plain
 // steel), a tandem rear bogie on the 10-wheeler, and a load that shows once it is loaded.
 // Indian styling throughout: chrome bumper, HORN OK PLEASE. Real models replace this later.
@@ -59,17 +59,25 @@ export function buildTruck(spec: TruckSpec): TruckModel {
 
   const back = Math.min(...spec.colliders.map((c) => c.x0));
   const front = look.cabFront;
+  const cs = look.cabScale ?? 1;
+  const r = spec.wheelRadius;
+  // running gear sized to the wheels (1 on the big trucks, about 0.6 on a mini truck)
+  const kw = Math.min(1, Math.max(0.5, r / 0.45));
   // chassis rails and cross members (on a rigid truck, just under the load floor)
-  const railTop = rigid ? bed.floor - 0.06 : 1.08, railBot = railTop - 0.26;
-  box(root, dark, back, front - 0.15, railBot, railTop, -0.5, -0.38);
-  box(root, dark, back, front - 0.15, railBot, railTop, 0.38, 0.5);
-  for (let x = back + 0.35; x < front - 0.6; x += 1.6) box(root, dark, x - 0.06, x + 0.06, railBot + 0.03, railTop - 0.06, -0.45, 0.45);
+  const railTop = rigid ? bed.floor - 0.06 : 1.08, railBot = railTop - 0.26 * kw;
+  // (a small cab sits lower than the rails: stop them under its back wall, out of the footwell)
+  const railEnd = cs < 1 ? front - 2.15 * cs + 0.1 : front - 0.15;
+  box(root, dark, back, railEnd, railBot, railTop, -0.5, -0.38);
+  box(root, dark, back, railEnd, railBot, railTop, 0.38, 0.5);
+  for (let x = back + 0.35; x < railEnd - 0.45; x += 1.6) box(root, dark, x - 0.06, x + 0.06, railBot + 0.03, railTop - 0.06, -0.45, 0.45);
 
   // ---- cab: the reference design (front face at x = 3.15, floor at 1.2 m), moved into place
+  // and scaled about its front face at ground level: (3.15, ground) lands on (cabFront, ground + cabLift)
   const cab = new THREE.Group();
-  cab.position.set(front - 3.15, look.cabLift, 0);
+  cab.scale.setScalar(cs);
+  cab.position.set(front - 3.15 * cs, g * (1 - cs) + look.cabLift, 0);
   root.add(cab);
-  const cx0 = 1.0, cx1 = 3.15, ch0 = 1.2, ch1 = 3.55, hw = look.cabHalf;
+  const cx0 = 1.0, cx1 = 3.15, ch0 = 1.2, ch1 = 3.55, hw = look.cabHalf / cs;
   const shell = [
     box(cab, paint, cx0, cx1, ch0, 2.3, -hw, hw), // lower cab and doors
     box(cab, paint, cx0, cx1 - 0.12, 2.3, ch1, -hw, hw), // upper cab
@@ -105,14 +113,16 @@ export function buildTruck(spec: TruckSpec): TruckModel {
   }
 
   // fuel tank (left) and battery box (right), between the front wheels and the rear axle
-  const r = spec.wheelRadius;
-  const t0 = Math.max(...spec.rearAxles) + r + 0.2, t1 = Math.min(spec.frontAxle - r - 0.15, front - 2.15 + 0.6);
-  const tl = Math.min(1.3, t1 - t0 - 0.1), tx = (t0 + t1) / 2;
-  if (tl > 0.4) {
+  const t0 = Math.max(...spec.rearAxles) + r + 0.2, t1 = Math.min(spec.frontAxle - r - 0.15, front - 1.55 * cs);
+  const tl = Math.min(1.3 * kw, t1 - t0 - 0.1), tx = (t0 + t1) / 2;
+  if (tl > 0.4 * kw) {
     const th = rigid ? railBot - 0.04 : 0.78;
-    cyl(root, chrome, 0.3, tl, 'x', tx, th, -0.9);
-    box(root, dark, tx - Math.min(0.45, tl / 2), tx + Math.min(0.45, tl / 2), th - 0.24, th + 0.24, 0.62, 1.02);
+    cyl(root, chrome, 0.3 * kw, tl, 'x', tx, th, -0.9 * kw);
+    box(root, dark, tx - Math.min(0.45 * kw, tl / 2), tx + Math.min(0.45 * kw, tl / 2), th - 0.24 * kw, th + 0.24 * kw, 0.62 * kw, 1.02 * kw);
   }
+
+  // tyre width: 0.3 m truck tyres, narrow 12–13 inch tyres on the pickups
+  const tyreW = r >= 0.44 ? 0.3 : Math.max(0.15, r * 0.62);
 
   const brakeMat = new THREE.MeshStandardMaterial({ color: 0x6a0d0d, emissive: 0xff1010, emissiveIntensity: 0.05 });
   const revMat = new THREE.MeshStandardMaterial({ color: 0xcfcfcf, emissive: 0xffffff, emissiveIntensity: 0 });
@@ -154,7 +164,7 @@ export function buildTruck(spec: TruckSpec): TruckModel {
       root.add(side);
     }
     // headboard (taller on a wooden body, and on with the crown), tailboard with the painted sign
-    const head = look.crown ? Math.max(top, 3.55 + look.cabLift + 0.05) : top + 0.15;
+    const head = look.crown ? Math.max(top, 3.55 * cs + look.cabLift + 0.05) : top + 0.15;
     box(root, plainMat, bed.x1 - 0.08, bed.x1, bed.floor, head, -hb, hb);
     const tail = new THREE.Mesh(new THREE.BoxGeometry(0.07, bed.sides, W), [new THREE.MeshStandardMaterial({ map: tailTexture(wood, look.accent), roughness: 0.7 }), plainMat, plainMat, plainMat, plainMat, plainMat]);
     tail.geometry.rotateY(Math.PI); // the textured +x face to the back
@@ -167,7 +177,7 @@ export function buildTruck(spec: TruckSpec): TruckModel {
     for (const x of [bed.x0 + 0.04, bed.x1 - 0.04]) for (const z of [-1, 1]) box(root, rail, x - 0.05, x + 0.05, bed.floor - 0.1, top + 0.02, z * hb - 0.05, z * hb + 0.05);
     if (look.crown) {
       // the crown: the body's front lifted out over the cab roof, painted
-      const c1 = front - 0.45, ch = 3.55 + look.cabLift;
+      const c1 = front - 0.45 * cs, ch = 3.55 * cs + look.cabLift;
       const face = new THREE.Mesh(new THREE.PlaneGeometry(W, 0.5), new THREE.MeshStandardMaterial({ map: crownTexture(look.accent), roughness: 0.6 }));
       box(root, accent, bed.x1 - 0.08, c1, ch + 0.02, ch + 0.52, -hb, hb);
       face.position.set(c1 + 0.005, g + ch + 0.27, 0);
@@ -175,8 +185,8 @@ export function buildTruck(spec: TruckSpec): TruckModel {
       root.add(face);
     }
     // mud flaps behind the last axle, rear under-run bar
-    const last = Math.min(...spec.rearAxles);
-    for (const z of [-1, 1]) box(root, std(0x111111, 0.9), last - r - 0.25, last - r - 0.22, 0.25, bed.floor - 0.1, z * (spec.track / 2) - 0.3, z * (spec.track / 2) + 0.3);
+    const last = Math.min(...spec.rearAxles), flap = look.singleRear ? tyreW / 2 + 0.05 : 0.3;
+    for (const z of [-1, 1]) box(root, std(0x111111, 0.9), last - r - 0.25 * kw, last - r - 0.22 * kw, 0.25 * kw, bed.floor - 0.1, z * (spec.track / 2) - flap, z * (spec.track / 2) + flap);
     box(root, std(0xc8a000, 0.6), bed.x0 + 0.05, bed.x0 + 0.15, 0.45, 0.6, -hb + 0.1, hb - 0.1);
     tailLights(bed.x0 - 0.01, bed.floor - 0.32, hb - 0.15);
     // the load (built when loaded): sacks, crates or bales packed inside the body
@@ -201,7 +211,7 @@ export function buildTruck(spec: TruckSpec): TruckModel {
     per.forEach((p, i) => { p.count = counts[i]; p.castShadow = true; p.receiveShadow = true; load.add(p); });
   };
 
-  // ---- wheels: front singles, rear duals; each is steer group → spin group
+  // ---- wheels: front singles, rear duals (singles on a pickup); each is steer group → spin group
   const tyreMat = std(0x161616, 0.92);
   const rimMat = std(0xbfc4c9, 0.35, 0.8);
   const wheelGroups: { steer: THREE.Group; spin: THREE.Group }[] = [];
@@ -212,21 +222,23 @@ export function buildTruck(spec: TruckSpec): TruckModel {
     steer.add(spin);
     const rear = i >= 2;
     const side = i % 2 === 0 ? -1 : 1;
-    const offsets = rear ? [-0.17, 0.17] : [0];
+    const dual = rear && !look.singleRear;
+    const offsets = dual ? [-0.17, 0.17] : [0];
     for (const o of offsets) {
-      const tyre = new THREE.Mesh(new THREE.CylinderGeometry(r, r, 0.3, 28).rotateX(Math.PI / 2), tyreMat);
+      const tyre = new THREE.Mesh(new THREE.CylinderGeometry(r, r, tyreW, 28).rotateX(Math.PI / 2), tyreMat);
       tyre.position.z = o * side;
       tyre.castShadow = true;
       spin.add(tyre);
-      const rim = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.58, r * 0.58, 0.31, 10).rotateX(Math.PI / 2), rimMat);
+      const rim = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.58, r * 0.58, tyreW + 0.01, 10).rotateX(Math.PI / 2), rimMat);
       rim.position.z = o * side;
       spin.add(rim);
     }
     // a hub nut pattern so the spin can be seen
-    for (let k = 0; k < 6; k++) {
-      const nut = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.06, 0.04), dark);
-      const a = (k / 6) * Math.PI * 2;
-      nut.position.set(Math.cos(a) * 0.15, Math.sin(a) * 0.15, side * (rear ? 0.33 : 0.17));
+    const nuts = kw < 1 ? 4 : 6, nr = Math.min(0.15, r * 0.36);
+    for (let k = 0; k < nuts; k++) {
+      const nut = new THREE.Mesh(new THREE.BoxGeometry(0.06 * kw, 0.06 * kw, 0.04), dark);
+      const a = (k / nuts) * Math.PI * 2;
+      nut.position.set(Math.cos(a) * nr, Math.sin(a) * nr, side * (dual ? 0.33 : tyreW / 2 + 0.02));
       spin.add(nut);
     }
     root.add(steer);
@@ -282,7 +294,7 @@ export function buildTruck(spec: TruckSpec): TruckModel {
   cabLight.position.set(2.2, g + 3.1, 0);
   interior.add(cabLight);
 
-  const eye = new THREE.Vector3(1.85 + cab.position.x, g + 2.64 + look.cabLift, 0.575);
+  const eye = new THREE.Vector3(cab.position.x + 1.85 * cs, g + 2.64 * cs + look.cabLift, 0.575 * cs);
 
   return {
     root,

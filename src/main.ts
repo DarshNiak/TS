@@ -176,6 +176,7 @@ async function boot(): Promise<void> {
   const markers = buildMarkers(scene);
   const jobPanel = new JobPanel(host, () => !!touchUi);
   const rig = new CameraRig(renderer.domElement, host.clientWidth / host.clientHeight);
+  rig.fitTo(SPEC.body.length);
 
   let voice: EngineVoice | null = null;
   const truckI = new Interp();
