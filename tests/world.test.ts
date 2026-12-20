@@ -33,32 +33,51 @@ describe('world pipeline', () => {
     }
   });
 
-  it('keeps roads clear of the sea and bridges every river crossing', () => {
-    for (const r of w.roads) for (const p of r.pts) expect(w.coastDist(p.x, p.z), r.id).toBeGreaterThan(30);
-    const crossings = w.roads.flatMap((r) => r.bridges.map((b) => `${r.id}/${b.river}`));
-    expect(crossings).toEqual(expect.arrayContaining(['nh48/purna', 'nh48/ambika', 'nh48/mindhola', 'navsari-surat/purna', 'navsari-surat/mindhola', 'gandevi-road/ambika']));
+  it('is built from the real map: thousands of roads, the big rivers bridged', () => {
+    expect(w.roads.length).toBeGreaterThan(5000);
+    expect(w.nodes.filter((n) => n.arms.length >= 3).length).toBeGreaterThan(3000);
+    const km = (cls: string) => w.roads.filter((r) => r.cls === cls).reduce((a, r) => a + r.s[r.s.length - 1], 0) / 1000;
+    expect(km('nh')).toBeGreaterThan(50);
+    expect(km('lane')).toBeGreaterThan(50);
+    // NH 48 crosses the Purna, the Ambika and the Mindhola on bridges
+    const nh48 = w.roads.filter((r) => r.ref === 'NH 48');
+    expect(nh48.reduce((a, r) => a + r.bridges.length, 0)).toBeGreaterThanOrEqual(3);
     for (const r of w.roads) for (const b of r.bridges) {
       const mid = Math.round((b.i0 + b.i1) / 2);
       expect(r.y[mid], r.id).toBeGreaterThan(WORLD.water + 4);
     }
+    // no road runs through water without a bridge (short culverts aside)
+    let wet = 0;
+    for (const r of w.roads) r.pts.forEach((p, i) => { if (w.waterDist(p.x, p.z) < -1 && !r.deck[i]) wet++; });
+    expect(wet).toBeLessThan(20);
+    // every place resolves to a junction for routes
+    for (const p of w.places) expect(w.alias[p.id], p.id).toBeTruthy();
   });
 
   it('puts the terrain just under the road surface and the depot level with the yard', () => {
+    // (where a real flyover ramp passes right beside another road the two meet the ground differently)
+    let n = 0, off = 0;
     for (const r of w.roads) for (let i = 0; i < r.pts.length; i += 7) {
       if (r.bridges.some((b) => i >= b.i0 - 2 && i <= b.i1 + 2)) continue;
       const t = w.terrain(r.pts[i].x, r.pts[i].z);
-      expect(r.y[i] - t, `${r.id} at ${i}`).toBeGreaterThan(UNDER - 0.05);
-      expect(r.y[i] - t, `${r.id} at ${i}`).toBeLessThan(UNDER + 0.05);
+      n++;
+      if (Math.abs(r.y[i] - t - UNDER) > 0.05) off++;
+      expect(r.y[i] - t, `${r.id} at ${i}`).toBeGreaterThan(-0.05);
     }
+    expect(off / n).toBeLessThan(0.01);
     expect(Math.abs(w.terrain(0, 0) - (WORLD.lift - UNDER - 0.02))).toBeLessThan(0.01);
   });
 
   it('places buildings, trees and signs in three languages, none on a road', () => {
+    const w = getWorld();
     const p = getProps();
-    expect(p.buildings.length).toBeGreaterThan(1500);
-    expect(p.trees.length).toBeGreaterThan(3000);
+    expect(p.buildings.length + p.fill.length).toBeGreaterThan(20000);
+    expect(p.trees.length).toBeGreaterThan(20000);
     const dir = p.signs.filter((s) => s.k === 'dir');
-    expect(dir.length).toBeGreaterThan(15);
+    expect(dir.length).toBeGreaterThan(200);
+    // Navsari is built up, the fields east of the depot are not
+    const nav = w.places.find((q) => q.id === 'navsari')!;
+    expect(w.density(nav.x, nav.z)).toBeGreaterThan(0.15);
     for (const s of p.signs) for (const r of s.rows) {
       expect(r.n.hi).toMatch(/[\u0900-\u097F]/);
       expect(r.n.gu).toMatch(/[\u0A80-\u0AFF]/);

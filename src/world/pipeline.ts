@@ -1,39 +1,22 @@
-// World pipeline, stage 1: from the source map (src/data/navsari.ts) to a finished road
-// network and terrain model. Roads are projected, smoothed, given a gentle meander, joined at
-// junction nodes, raised onto bridges where they cross rivers. The terrain is a function of
-// position: low coastal plain, the sea west of the coast, river channels, flattened corridors
-// under the roads, the depot and the port. Deterministic: the same source gives the same world.
-// Stage 2 (src/world/tiles.ts) cuts this into 1 km tiles with buildings, trees and signs.
-import { BOUNDS, COAST, PLACES, RIVERS, ROADS, TOLL, WORLD, type Names, type PlaceSrc, type RoadClass, type RoadSrc } from '../data/navsari';
+// World pipeline, stage 1: from real map data (src/data/real/navsari.json, made by
+// tools/realmap from Overture Maps / OpenStreetMap) to a finished road network and terrain
+// model at 1:4. Roads are projected, their corners rounded to a radius a truck can take, joined
+// at junction nodes, and raised onto bridges where they cross water. The terrain is a function
+// of position: a low coastal plain, the sea, rivers and ponds carved below the water line,
+// flattened corridors under the roads, the depot and the port. Deterministic: the same data
+// gives the same world. Runs in Node only (the build, the dev server and tests); the browser
+// gets the finished tiles. Stage 2 (src/world/tiles.ts) cuts this into 1 km tiles.
+import { readFileSync } from 'node:fs';
+import { BOUNDS, PLACES, TOLL, WORLD, type LatLon, type Names, type PlaceSrc, type RoadClass } from '../data/navsari';
 import { YARD } from '../data/yard';
-import { catmull, fbm, lengths, lerp, nearestOnLine, project, resample, SegmentGrid, sideOf, smoothstep, type P2 } from './geo';
+import { unb64 } from './codec';
+import { fbm, lengths, lerp, nearestOnLine, project, resample, SegmentGrid, smoothstep, type P2 } from './geo';
+import { GROUND, PROFILES, RANK, STEP, UNDER, VERGE, type RoadProfile } from './profiles';
 
-export interface RoadProfile {
-  /** half the paved width, m */
-  half: number;
-  /** lanes each way */
-  lanes: number;
-  laneW: number;
-  /** half the median width (divided highways), m */
-  median: number;
-  divided: boolean;
-  /** largest sideways wander added between waypoints, m */
-  meander: number;
-}
+export { GROUND, PROFILES, RANK, STEP, UNDER, VERGE };
+export type { RoadProfile };
 
-export const PROFILES: Record<RoadClass, RoadProfile> = {
-  nh: { half: 10, lanes: 2, laneW: 3.5, median: 1.5, divided: true, meander: 10 },
-  sh: { half: 4.75, lanes: 1, laneW: 3.5, median: 0, divided: false, meander: 16 },
-  town: { half: 3.75, lanes: 1, laneW: 3.25, median: 0, divided: false, meander: 0 },
-};
-
-/** Width of the sloped earth verge beside the paving, m. */
-export const VERGE = 1.5;
-/** The terrain under and beside a road sits this far below the road surface. */
-export const UNDER = 0.35;
-/** Road centre-line sample spacing, m. */
-export const STEP = 4;
-/** Bridge deck clearance above the water, and ramp grade. */
+/** Bridge deck height above the water, and the steepest ramp. */
 const DECK = WORLD.water + 4.6;
 const GRADE = 0.04;
 
@@ -49,9 +32,9 @@ export interface Road {
   /** road surface height at each sample */
   y: number[];
   /** sample ranges that are bridge decks (with parapets) */
-  bridges: { i0: number; i1: number; river: string }[];
-  /** places this road runs through, with their sample index (in order) */
-  stops: { place: string; i: number }[];
+  bridges: { i0: number; i1: number }[];
+  /** per sample: on a bridge deck (no earth under it) */
+  deck: Uint8Array;
   /** node id at each end */
   from: string;
   to: string;
@@ -62,69 +45,308 @@ export interface Node {
   x: number;
   z: number;
   y: number;
-  /** radius of the paved junction disc */
+  /** radius of the paved junction disc (0 = none) */
   r: number;
   /** arms: road and sample index at the node */
   arms: { road: string; i: number }[];
-  /** 'edge' = the road leaves the map here; 'end' = a dead end with a turning circle */
+  /** 'edge' = the road leaves the map here; 'end' = a dead end */
   kind: 'junction' | 'end' | 'edge';
 }
 
-export interface River { id: string; names: Names; pts: P2[]; w: number }
-
 export interface Port {
-  /** centre of the paved area, its axis along the quay (unit), and half sizes */
+  /** centre of the paved area, its axis along the quay (unit), and half sizes; v (inland) is (-az, ax) */
   x: number; z: number; ax: number; az: number; halfLen: number; halfDepth: number; y: number;
 }
 
 export interface Place extends PlaceSrc { x: number; z: number }
 
+/** Land use classes from the data. */
+export const LANDUSE = { none: 0, industry: 1, commerce: 2, park: 3, trees: 4 } as const;
+
 export interface World {
   places: Place[];
   roads: Road[];
   nodes: Node[];
-  rivers: River[];
-  coast: P2[];
-  port: Port;
-  toll: { road: string; i: number; x: number; z: number; names: Names };
+  /** railway lines, points every 8 m */
+  rail: P2[][];
+  /** sea and inland water outlines (simplified, for the map) */
+  sea: P2[][];
+  water: P2[][];
+  port: Port | null;
+  toll: { road: string; i: number; x: number; z: number; names: Names } | null;
   bounds: { x0: number; x1: number; z0: number; z1: number };
-  /** tiles that exist: keys "tx,tz" */
+  /** tiles that exist */
   tiles: [number, number][];
+  /** place id (and 'depot') to the node a route to it ends at */
+  alias: Record<string, string>;
   /** base height (the plain), m */
   baseHeight(x: number, z: number): number;
   /** the finished terrain height, m */
   terrain(x: number, z: number): number;
   /** ground class for colouring, see GROUND */
   ground(x: number, z: number): number;
-  /** signed distance to the coast, m (positive inland) */
+  /** signed distance to the sea, m (positive on land) */
   coastDist(x: number, z: number): number;
+  /** signed distance to rivers, ponds and the sea, m (positive on land) */
+  waterDist(x: number, z: number): number;
+  /** share of the ground covered by buildings in the real town, 0..1 */
+  density(x: number, z: number): number;
+  /** typical number of floors there (0 = unknown) */
+  floors(x: number, z: number): number;
+  landuse(x: number, z: number): number;
+  /** within a paved yard (depot or port), with a margin */
+  inYard(x: number, z: number, margin: number): boolean;
   roadGrid: SegmentGrid<Road>;
-  riverGrid: SegmentGrid<River>;
+  /** nodes within r of a point */
+  nodesNear(x: number, z: number, r: number, visit: (n: Node, d: number) => void): void;
 }
 
-/** Ground classes for the terrain colour. */
-export const GROUND = { grass: 0, cropGreen: 1, cropDry: 2, sand: 3, dirt: 4, town: 5, concrete: 6, mud: 7 } as const;
-
-const placeById = new Map(PLACES.map((p) => [p.id, p]));
+interface RealData {
+  bounds: { south: number; north: number; west: number; east: number };
+  scale: number;
+  q: number;
+  depot: LatLon;
+  depotRoad: LatLon;
+  roads: { cls: RoadClass; ref: string | null; name: string | null; oneway: boolean; a: string; b: string; p: number[] }[];
+  rail: number[][];
+  sea: number[][][];
+  water: number[][][];
+  landuse: Record<string, number[][][]>;
+  buildings: { cell: number; nx: number; nz: number; north: number; west: number; cover: string; floors: string };
+}
 
 let cached: World | null = null;
 /** The finished world (built once). */
 export function getWorld(): World {
-  if (!cached) cached = buildWorld();
+  if (!cached) cached = buildWorld(JSON.parse(readFileSync('src/data/real/navsari.json', 'utf8')) as RealData);
   return cached;
 }
 
-function buildWorld(): World {
-  const coast = COAST.map(project);
-  const places: Place[] = PLACES.map((p) => ({ ...p, ...project(p.at) }));
-  const pl = new Map(places.map((p) => [p.id, p]));
-  const coastDist = (x: number, z: number) => {
-    const n = nearestOnLine(coast, x, z);
-    return sideOf(coast, n, x, z) >= 0 ? n.d : -n.d;
+// ------------------------------------------------------------------ decoding
+
+function decode(p: number[], q: number): P2[] {
+  const out: P2[] = [];
+  let lat = 0, lon = 0;
+  for (let i = 0; i < p.length; i += 2) {
+    lat += p[i]; lon += p[i + 1];
+    out.push(project([lat / q, lon / q]));
+  }
+  return out;
+}
+
+const NH_HI = 'राष्ट्रीय राजमार्ग', NH_GU = 'રાષ્ટ્રીય ધોરીમાર્ગ', SH_HI = 'राज्य राजमार्ग', SH_GU = 'રાજ્ય ધોરીમાર્ગ';
+
+function namesOf(cls: RoadClass, ref: string | null, name: string | null): Names {
+  const num = ref?.split(' ')[1];
+  if (ref && !name) {
+    if (ref.startsWith('NH')) return { en: `National Highway ${num}`, hi: `${NH_HI} ${num}`, gu: `${NH_GU} ${num}` };
+    return { en: `State Highway ${num}`, hi: `${SH_HI} ${num}`, gu: `${SH_GU} ${num}` };
+  }
+  if (name) return { en: name, hi: name, gu: name };
+  const generic: Record<RoadClass, Names> = {
+    nh: { en: 'Highway', hi: 'राजमार्ग', gu: 'ધોરીમાર્ગ' },
+    major: { en: 'Main Road', hi: 'मुख्य मार्ग', gu: 'મુખ્ય માર્ગ' },
+    sh: { en: 'District Road', hi: 'जिला मार्ग', gu: 'જિલ્લા માર્ગ' },
+    town: { en: 'Street', hi: 'गली', gu: 'શેરી' },
+    lane: { en: 'Lane', hi: 'गली', gu: 'ગલી' },
   };
-  const rivers: River[] = RIVERS.map((r) => ({ id: r.id, names: r.names, w: r.width, pts: resample(catmull(r.path.map(project), 12), 10) }));
-  const riverGrid = new SegmentGrid<River>(64);
-  for (const r of rivers) for (let i = 0; i < r.pts.length - 1; i++) riverGrid.add(r.pts[i].x, r.pts[i].z, r.pts[i + 1].x, r.pts[i + 1].z, r, i);
+  return generic[cls];
+}
+
+// ------------------------------------------------------------------ polylines
+
+/** Douglas–Peucker simplification (ends kept). */
+function simplify(pts: P2[], tol: number): P2[] {
+  if (pts.length < 3) return pts.slice();
+  const keep = new Uint8Array(pts.length);
+  keep[0] = keep[pts.length - 1] = 1;
+  const stack: [number, number][] = [[0, pts.length - 1]];
+  while (stack.length) {
+    const [a, b] = stack.pop()!;
+    const A = pts[a], B = pts[b];
+    const dx = B.x - A.x, dz = B.z - A.z, L = Math.hypot(dx, dz);
+    let best = -1, bd = tol;
+    for (let i = a + 1; i < b; i++) {
+      const d = L < 1e-9 ? Math.hypot(pts[i].x - A.x, pts[i].z - A.z) : Math.abs((pts[i].x - A.x) * dz - (pts[i].z - A.z) * dx) / L;
+      if (d > bd) { bd = d; best = i; }
+    }
+    if (best >= 0) { keep[best] = 1; stack.push([a, best], [best, b]); }
+  }
+  return pts.filter((_, i) => keep[i]);
+}
+
+/** Round every corner with an arc of radius up to R (less where the legs are short). */
+function fillet(pts: P2[], R: number): P2[] {
+  if (pts.length < 3) return pts.slice();
+  const out: P2[] = [pts[0]];
+  // each leg gives at most half its length to each of its two corners (all of it at the ends)
+  for (let i = 1; i < pts.length - 1; i++) {
+    const a = pts[i - 1], b = pts[i], c = pts[i + 1];
+    const l1 = Math.hypot(b.x - a.x, b.z - a.z), l2 = Math.hypot(c.x - b.x, c.z - b.z);
+    if (l1 < 1e-6 || l2 < 1e-6) continue;
+    const u = { x: (b.x - a.x) / l1, z: (b.z - a.z) / l1 }, v = { x: (c.x - b.x) / l2, z: (c.z - b.z) / l2 };
+    const turn = Math.acos(Math.max(-1, Math.min(1, u.x * v.x + u.z * v.z)));
+    if (turn < 0.02 || turn > 3.0) { out.push(b); continue; }
+    const tanHalf = Math.tan(turn / 2);
+    const t = Math.min(R * tanHalf, l1 * (i === 1 ? 0.9 : 0.5), l2 * (i === pts.length - 2 ? 0.9 : 0.5));
+    const r = t / tanHalf;
+    const p0 = { x: b.x - u.x * t, z: b.z - u.z * t };
+    // centre: from p0, perpendicular to u towards the inside of the turn
+    const cross = u.x * v.z - u.z * v.x;
+    const nx = cross > 0 ? -u.z : u.z, nz = cross > 0 ? u.x : -u.x;
+    const cx = p0.x + nx * r, cz = p0.z + nz * r;
+    const n = Math.max(2, Math.ceil((turn * r) / 1.5));
+    const a0 = Math.atan2(p0.z - cz, p0.x - cx);
+    const dir = cross > 0 ? 1 : -1;
+    for (let k = 0; k <= n; k++) {
+      const ang = a0 + dir * turn * (k / n);
+      out.push({ x: cx + Math.cos(ang) * r, z: cz + Math.sin(ang) * r });
+    }
+  }
+  out.push(pts[pts.length - 1]);
+  return out;
+}
+
+// ------------------------------------------------------------------ rasters
+
+/** A grid over the map (values at cell centres) with bilinear sampling. */
+class Raster {
+  readonly data: Float32Array;
+  constructor(readonly x0: number, readonly z0: number, readonly cell: number, readonly nx: number, readonly nz: number) {
+    this.data = new Float32Array(nx * nz);
+  }
+  sample(x: number, z: number): number {
+    const fx = Math.min(this.nx - 1.001, Math.max(0, (x - this.x0) / this.cell - 0.5));
+    const fz = Math.min(this.nz - 1.001, Math.max(0, (z - this.z0) / this.cell - 0.5));
+    const i = Math.floor(fx), j = Math.floor(fz), u = fx - i, v = fz - j;
+    const d = this.data, n = this.nx, k = j * n + i;
+    return (d[k] * (1 - u) + d[k + 1] * u) * (1 - v) + (d[k + n] * (1 - u) + d[k + n + 1] * u) * v;
+  }
+  at(x: number, z: number): number {
+    const i = Math.floor((x - this.x0) / this.cell), j = Math.floor((z - this.z0) / this.cell);
+    if (i < 0 || j < 0 || i >= this.nx || j >= this.nz) return 0;
+    return this.data[j * this.nx + i];
+  }
+}
+
+/** Fill polygons (rings, even-odd) into a grid, sampling cell centres. */
+function fill(rings: P2[][], x0: number, z0: number, cell: number, nx: number, nz: number, value = 1, into?: Uint8Array): Uint8Array {
+  const out = into ?? new Uint8Array(nx * nz);
+  const edges: [number, number, number, number][] = [];
+  for (const r of rings) for (let i = 0; i < r.length; i++) {
+    const a = r[i], b = r[(i + 1) % r.length];
+    if (a.z !== b.z) edges.push([a.x, a.z, b.x, b.z]);
+  }
+  const rows: number[][] = Array.from({ length: nz }, () => []);
+  edges.forEach((e, k) => {
+    const j0 = Math.max(0, Math.ceil((Math.min(e[1], e[3]) - z0) / cell - 0.5)), j1 = Math.min(nz - 1, Math.floor((Math.max(e[1], e[3]) - z0) / cell - 0.5));
+    for (let j = j0; j <= j1; j++) rows[j].push(k);
+  });
+  const xs: number[] = [];
+  for (let j = 0; j < nz; j++) {
+    const z = z0 + (j + 0.5) * cell;
+    xs.length = 0;
+    for (const k of rows[j]) {
+      const [ax, az, bx, bz] = edges[k];
+      if ((az <= z) !== (bz <= z)) xs.push(ax + ((z - az) / (bz - az)) * (bx - ax));
+    }
+    xs.sort((a, b) => a - b);
+    for (let k = 0; k + 1 < xs.length; k += 2) {
+      const i0 = Math.max(0, Math.ceil((xs[k] - x0) / cell - 0.5)), i1 = Math.min(nx - 1, Math.floor((xs[k + 1] - x0) / cell - 0.5));
+      for (let i = i0; i <= i1; i++) out[j * nx + i] = value;
+    }
+  }
+  return out;
+}
+
+/** Squared distance transform (Felzenszwalb–Huttenlocher), in cells, to the cells equal to `want`. */
+function edt(src: Uint8Array, nx: number, nz: number, want: number): Float32Array {
+  const INF = 1e20;
+  const g = new Float64Array(nx * nz);
+  for (let k = 0; k < g.length; k++) g[k] = src[k] === want ? 0 : INF;
+  const n = Math.max(nx, nz);
+  const f = new Float64Array(n), d = new Float64Array(n), v = new Int32Array(n), zz = new Float64Array(n + 1);
+  const pass = (len: number) => {
+    let k = 0;
+    v[0] = 0; zz[0] = -INF; zz[1] = INF;
+    for (let q = 1; q < len; q++) {
+      let s = ((f[q] + q * q) - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k]);
+      while (s <= zz[k]) { k--; s = ((f[q] + q * q) - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k]); }
+      k++; v[k] = q; zz[k] = s; zz[k + 1] = INF;
+    }
+    k = 0;
+    for (let q = 0; q < len; q++) {
+      while (zz[k + 1] < q) k++;
+      d[q] = (q - v[k]) * (q - v[k]) + f[v[k]];
+    }
+  };
+  for (let i = 0; i < nx; i++) {
+    for (let j = 0; j < nz; j++) f[j] = g[j * nx + i];
+    pass(nz);
+    for (let j = 0; j < nz; j++) g[j * nx + i] = d[j];
+  }
+  const out = new Float32Array(nx * nz);
+  for (let j = 0; j < nz; j++) {
+    for (let i = 0; i < nx; i++) f[i] = g[j * nx + i];
+    pass(nx);
+    for (let i = 0; i < nx; i++) out[j * nx + i] = Math.min(d[i], 1e12);
+  }
+  return out;
+}
+
+/** Signed distance field (positive outside the polygons) on a grid. */
+function sdf(rings: P2[][], x0: number, z0: number, cell: number, nx: number, nz: number): Raster {
+  const mask = fill(rings, x0, z0, cell, nx, nz);
+  const toWater = edt(mask, nx, nz, 1), toLand = edt(mask, nx, nz, 0);
+  const r = new Raster(x0, z0, cell, nx, nz);
+  for (let k = 0; k < mask.length; k++) r.data[k] = mask[k] ? -(Math.sqrt(toLand[k]) - 0.5) * cell : (Math.sqrt(toWater[k]) - 0.5) * cell;
+  return r;
+}
+
+// ------------------------------------------------------------------ the world
+
+function buildWorld(data: RealData): World {
+  const Q = data.q;
+  const b0 = project([BOUNDS.north, BOUNDS.west]), b1 = project([BOUNDS.south, BOUNDS.east]);
+  const bounds = { x0: b0.x, x1: b1.x, z0: b0.z, z1: b1.z };
+  const dep = project(data.depot);
+  if (Math.hypot(dep.x, dep.z) > 1) throw new Error(`WORLD.origin must be the depot ${data.depot} (is ${WORLD.origin})`);
+
+  // ---- water: signed distance to the sea, and to all water (rivers, ponds, sea) ----
+  const sea = data.sea.flatMap((poly) => poly.map((ring) => decode(ring, Q)));
+  const inland = data.water.flatMap((poly) => poly.map((ring) => decode(ring, Q)));
+  const pad = 200;
+  const SC = 8, WC = 4;
+  const gx0 = bounds.x0 - pad, gz0 = bounds.z0 - pad;
+  const W = bounds.x1 - bounds.x0 + 2 * pad, H = bounds.z1 - bounds.z0 + 2 * pad;
+  const seaF = sdf(sea, gx0, gz0, SC, Math.ceil(W / SC), Math.ceil(H / SC));
+  const waterF = sdf([...sea, ...inland], gx0, gz0, WC, Math.ceil(W / WC), Math.ceil(H / WC));
+  const coastDist = (x: number, z: number) => seaF.sample(x, z);
+  const waterDist = (x: number, z: number) => waterF.sample(x, z);
+
+  // ---- land use and town density ----
+  const LC = 8;
+  const lnx = Math.ceil(W / LC), lnz = Math.ceil(H / LC);
+  const luMask = new Uint8Array(lnx * lnz);
+  for (const [k, v] of [['trees', LANDUSE.trees], ['park', LANDUSE.park], ['commerce', LANDUSE.commerce], ['industry', LANDUSE.industry]] as const) {
+    const rings = (data.landuse[k] ?? []).flatMap((poly) => poly.map((ring) => decode(ring, Q)));
+    fill(rings, gx0, gz0, LC, lnx, lnz, v, luMask);
+  }
+  const landuse = (x: number, z: number) => {
+    const i = Math.floor((x - gx0) / LC), j = Math.floor((z - gz0) / LC);
+    return i < 0 || j < 0 || i >= lnx || j >= lnz ? 0 : luMask[j * lnx + i];
+  };
+  const B = data.buildings;
+  const bc = B.cell * WORLD.scale;
+  const bo = project([B.north, B.west]);
+  const cover = new Raster(bo.x, bo.z, bc, B.nx, B.nz);
+  const floorsR = new Raster(bo.x, bo.z, bc, B.nx, B.nz);
+  {
+    const c = unb64(B.cover), f = unb64(B.floors);
+    for (let k = 0; k < B.nx * B.nz; k++) { cover.data[k] = (c[k] / 255) ** 2; floorsR.data[k] = f[k]; }
+  }
+  const density = (x: number, z: number) => cover.sample(x, z);
+  const floors = (x: number, z: number) => floorsR.at(x, z);
 
   const baseHeight = (x: number, z: number) => {
     const nat = 0.6 + 3.0 * fbm(x / 1600, z / 1600, 3, 2);
@@ -133,191 +355,262 @@ function buildWorld(): World {
     return h;
   };
 
-  // ---- roads ----
-  const roads: Road[] = [];
-  const byId = new Map<string, Road>();
-  const gate: P2 = { x: 0, z: YARD.apron.z1 };
-  const ordered = [...ROADS].sort((a, b) => Number(a.path.some((p) => typeof p === 'string' && p.startsWith('@'))) - Number(b.path.some((p) => typeof p === 'string' && p.startsWith('@'))));
-  const snaps: { node: string; road: string; at: P2 }[] = [];
-  for (const src of ordered) {
-    const ctrl: P2[] = [];
-    const fixed: P2[] = [];
-    const stops: string[] = [];
-    for (const w of src.path) {
-      let p: P2;
-      if (typeof w !== 'string') p = project(w);
-      else if (w === 'depot') { p = gate; fixed.push(p); }
-      else if (w.startsWith('@')) {
-        const target = byId.get(w.slice(1))!;
-        const prev = ctrl[ctrl.length - 1];
-        const n = nearestOnLine(target.pts, prev.x, prev.z);
-        p = target.pts[n.t < 0.5 ? n.i : n.i + 1];
-        fixed.push(p);
-        snaps.push({ node: `${src.id}@${target.id}`, road: target.id, at: p });
-      } else { p = pl.get(w)!; fixed.push(p); stops.push(w); }
-      ctrl.push({ x: p.x, z: p.z });
+  // ---- roads: projected, with the depot lane spliced in ----
+  interface Src { cls: RoadClass; ref?: string; names: Names; a: string; b: string; pts: P2[] }
+  const srcs: Src[] = data.roads.map((r) => ({ cls: r.cls, ref: r.ref ?? undefined, names: namesOf(r.cls, r.ref, r.name), a: r.a, b: r.b, pts: decode(r.p, Q) }));
+  // shared ends meet exactly
+  const ends = new Map<string, { x: number; z: number; n: number }>();
+  for (const s of srcs) for (const [id, p] of [[s.a, s.pts[0]], [s.b, s.pts[s.pts.length - 1]]] as [string, P2][]) {
+    const e = ends.get(id) ?? { x: 0, z: 0, n: 0 };
+    e.x += p.x; e.z += p.z; e.n++;
+    ends.set(id, e);
+  }
+  // ends that lie on top of each other (under 2 m apart) are one junction
+  const same = new Map<string, string>();
+  {
+    const cell = new Map<string, string[]>();
+    const ck = (x: number, z: number) => `${Math.floor(x / 4)},${Math.floor(z / 4)}`;
+    for (const [id, e] of ends) {
+      const x = e.x / e.n, z = e.z / e.n;
+      let to = id;
+      for (let dx = -1; dx <= 1 && to === id; dx++) for (let dz = -1; dz <= 1 && to === id; dz++) {
+        for (const o of cell.get(ck(x + dx * 4, z + dz * 4)) ?? []) {
+          const f = ends.get(o)!;
+          if (Math.hypot(f.x / f.n - x, f.z / f.n - z) < 2 && !id.startsWith('e') && !o.startsWith('e')) { to = same.get(o) ?? o; break; }
+        }
+      }
+      if (to !== id) same.set(id, to);
+      const k = ck(x, z);
+      const l = cell.get(k) ?? [];
+      l.push(id);
+      cell.set(k, l);
     }
-    fixed.push(ctrl[0], ctrl[ctrl.length - 1]);
-    const prof = PROFILES[src.cls];
-    let pts = resample(catmull(ctrl, 32), STEP);
-    if (prof.meander > 0) pts = meander(pts, fixed, prof.meander, src.id);
-    pts[0] = { ...ctrl[0] };
-    pts[pts.length - 1] = { ...ctrl[ctrl.length - 1] };
-    const s = lengths(pts);
-    const road: Road = {
-      id: src.id, cls: src.cls, ref: src.ref, names: src.names, prof, pts, s,
-      y: pts.map((p) => baseHeight(p.x, p.z) + WORLD.lift),
-      bridges: [], stops: [], from: '', to: '',
-    };
-    road.stops = stops.map((id) => ({ place: id, i: nearestIndex(pts, pl.get(id)!) }));
-    roads.push(road);
-    byId.set(src.id, road);
+  }
+  for (const s of srcs) { s.a = same.get(s.a) ?? s.a; s.b = same.get(s.b) ?? s.b; }
+  for (const s of srcs) {
+    const a = ends.get(s.a)!, b = ends.get(s.b)!;
+    s.pts[0] = { x: a.x / a.n, z: a.z / a.n };
+    s.pts[s.pts.length - 1] = { x: b.x / b.n, z: b.z / b.n };
+  }
+  // drop what merging left as a dot, and spurs that go out and come back to the same junction
+  for (let k = srcs.length - 1; k >= 0; k--) {
+    const s = srcs[k];
+    if (s.a !== s.b) continue;
+    const far = Math.max(...s.pts.map((p) => Math.hypot(p.x - s.pts[0].x, p.z - s.pts[0].z)));
+    if (far < 25) srcs.splice(k, 1);
+  }
+  // the depot lane: from the gate south to the nearest proper road, which is split there
+  {
+    const gate: P2 = { x: 0, z: YARD.apron.z1 };
+    const target = project(data.depotRoad);
+    let best = -1, bn = { d: Infinity, i: 0, t: 0, x: 0, z: 0 };
+    srcs.forEach((s, k) => {
+      if (s.cls === 'lane') return;
+      const n = nearestOnLine(s.pts, target.x, target.z);
+      if (n.d < bn.d) { bn = n; best = k; }
+    });
+    const s = srcs[best];
+    const L = lengths(s.pts), at = L[bn.i] + bn.t * (L[bn.i + 1] - L[bn.i]), total = L[L.length - 1];
+    let join: string;
+    let jp: P2;
+    if (at < 15) { join = s.a; jp = s.pts[0]; }
+    else if (total - at < 15) { join = s.b; jp = s.pts[s.pts.length - 1]; }
+    else {
+      join = 'depot-j';
+      jp = { x: bn.x, z: bn.z };
+      const first = [...s.pts.slice(0, bn.i + 1), jp], second = [jp, ...s.pts.slice(bn.i + 1)];
+      srcs.splice(best, 1, { ...s, b: join, pts: first }, { ...s, a: join, pts: second });
+    }
+    srcs.push({ cls: 'town', names: { en: 'RTE Depot', hi: 'आरटीई डिपो', gu: 'આરટીઈ ડેપો' }, a: 'depot', b: join, pts: [gate, { x: gate.x, z: gate.z + 12 }, jp] });
   }
 
-  // ---- junction nodes ----
-  const nodes = new Map<string, Node>();
-  const addArm = (id: string, p: P2, road: Road, i: number, kind: Node['kind'] = 'junction') => {
-    let n = nodes.get(id);
-    if (!n) nodes.set(id, (n = { id, x: p.x, z: p.z, y: 0, r: 0, arms: [], kind }));
-    n.arms.push({ road: road.id, i });
-  };
-  const usage = new Map<string, number>();
-  for (const src of ROADS) for (const w of src.path) if (typeof w === 'string' && placeById.has(w)) usage.set(w, (usage.get(w) ?? 0) + 1);
-  for (const src of ROADS) {
-    const road = byId.get(src.id)!;
-    const last = road.pts.length - 1;
-    // ends
-    const endId = (w: unknown, i: number): string => {
-      if (typeof w === 'string') return w.startsWith('@') ? `${src.id}@${w.slice(1)}` : w;
-      return `${src.id}:${i === 0 ? 'start' : 'end'}`;
+  const roads: Road[] = srcs.map((s, k) => {
+    const prof = PROFILES[s.cls];
+    let pts = fillet(simplify(s.pts.filter((p, i) => i === 0 || Math.hypot(p.x - s.pts[i - 1].x, p.z - s.pts[i - 1].z) > 0.05), 0.6), prof.minRadius);
+    pts = pts.filter((p, i) => i === 0 || Math.hypot(p.x - pts[i - 1].x, p.z - pts[i - 1].z) > 0.05);
+    pts = resample(pts, STEP);
+    pts[0] = { ...s.pts[0] };
+    pts[pts.length - 1] = { ...s.pts[s.pts.length - 1] };
+    return {
+      id: s.a === 'depot' ? 'depot-lane' : `r${k}`, cls: s.cls, ref: s.ref, names: s.names, prof, pts, s: lengths(pts),
+      y: pts.map((p) => baseHeight(p.x, p.z) + WORLD.lift), bridges: [], deck: new Uint8Array(pts.length), from: s.a, to: s.b,
     };
-    road.from = endId(src.path[0], 0);
-    road.to = endId(src.path[src.path.length - 1], last);
-    for (const [id, i] of [[road.from, 0], [road.to, last]] as [string, number][]) {
-      const p = road.pts[i];
-      const place = pl.get(id);
-      const shared = (usage.get(id) ?? 0) > 1 || snaps.some((sn) => sn.node === id);
-      const edge = !!place?.beyondKm;
-      addArm(id, p, road, i, edge ? 'edge' : id === 'depot' ? 'end' : shared ? 'junction' : 'end');
-    }
-    // places it passes through that other roads also use: a junction in the middle
-    for (const st of road.stops) {
-      if (st.i === 0 || st.i === last) continue;
-      if ((usage.get(st.place) ?? 0) > 1) addArm(st.place, road.pts[st.i], road, st.i);
-    }
+  });
+  const byId = new Map(roads.map((r) => [r.id, r]));
+
+  // ---- junction nodes ----
+  const nodeMap = new Map<string, Node>();
+  for (const r of roads) for (const [id, i] of [[r.from, 0], [r.to, r.pts.length - 1]] as [string, number][]) {
+    let n = nodeMap.get(id);
+    if (!n) nodeMap.set(id, (n = { id, x: r.pts[i].x, z: r.pts[i].z, y: 0, r: 0, arms: [], kind: 'junction' }));
+    n.arms.push({ road: r.id, i });
   }
-  for (const sn of snaps) {
-    const target = byId.get(sn.road)!;
-    addArm(sn.node, sn.at, target, nearestIndex(target.pts, sn.at));
-  }
-  for (const n of nodes.values()) {
-    const halfMax = Math.max(...n.arms.map((a) => byId.get(a.road)!.prof.half));
-    n.r = n.kind === 'junction' ? halfMax + 5 : n.id === 'depot' ? 0 : 18;
+  const nodes = [...nodeMap.values()];
+  for (const n of nodes) {
+    const arms = n.arms.map((a) => byId.get(a.road)!);
+    const halfMax = Math.max(...arms.map((r) => r.prof.half));
+    n.kind = n.id.startsWith('e') ? 'edge' : n.arms.length === 1 ? 'end' : 'junction';
+    if (n.id === 'depot' || n.kind === 'edge') n.r = 0;
+    else if (n.arms.length >= 3) n.r = halfMax + 4;
+    else if (n.arms.length === 2) n.r = arms[0].cls === arms[1].cls ? halfMax : halfMax + 0.5;
+    else n.r = halfMax + 1.5;
     n.y = baseHeight(n.x, n.z) + WORLD.lift;
   }
 
-  // ---- bridges ----
-  for (const road of roads) {
-    const crossings: { i: number; river: River; sin: number }[] = [];
-    for (let i = 0; i < road.pts.length - 1; i++) {
-      const a = road.pts[i], b = road.pts[i + 1];
-      for (const r of rivers) for (let j = 0; j < r.pts.length - 1; j++) {
-        const c = r.pts[j], d = r.pts[j + 1];
-        if (!segX(a, b, c, d)) continue;
-        const ux = b.x - a.x, uz = b.z - a.z, vx = d.x - c.x, vz = d.z - c.z;
-        const sin = Math.abs(ux * vz - uz * vx) / (Math.hypot(ux, uz) * Math.hypot(vx, vz));
-        crossings.push({ i, river: r, sin });
+  // ---- bridges: where a road crosses water for more than a few metres ----
+  for (const r of roads) {
+    const n = r.pts.length;
+    const wet = r.pts.map((p) => waterDist(p.x, p.z) < 3);
+    const ext = Math.ceil((r.prof.half + 14) / STEP);
+    for (let i = 0; i < n; i++) {
+      if (!wet[i]) continue;
+      let j = i;
+      while (j + 1 < n && wet[j + 1]) j++;
+      const len = (j - i + 1) * STEP;
+      if (len >= 3 * STEP && len < 1200) {
+        const i0 = Math.max(0, i - ext), i1 = Math.min(n - 1, j + ext);
+        for (let k = i0; k <= i1; k++) { r.y[k] = Math.max(r.y[k], DECK + WORLD.lift); r.deck[k] = 1; }
+        r.bridges.push({ i0, i1 });
+      }
+      i = j;
+    }
+  }
+  // ramps: nothing steeper than GRADE, and every road meets its nodes at the node's height
+  const relax = () => {
+    for (let iter = 0, changed = true; changed && iter < 300; iter++) {
+      changed = false;
+      for (const r of roads) {
+        const a = nodeMap.get(r.from)!, b = nodeMap.get(r.to)!, last = r.pts.length - 1;
+        // flat across the junction disc: every sample on it at the node's height
+        for (let i = 0; i <= last && r.s[i] <= a.r; i++) {
+          if (r.y[i] > a.y + 1e-6) { a.y = r.y[i]; changed = true; }
+          r.y[i] = a.y;
+        }
+        for (let i = last; i >= 0 && r.s[last] - r.s[i] <= b.r; i--) {
+          if (r.y[i] > b.y + 1e-6) { b.y = r.y[i]; changed = true; }
+          r.y[i] = b.y;
+        }
+        for (let i = 1; i <= last; i++) r.y[i] = Math.max(r.y[i], r.y[i - 1] - GRADE * (r.s[i] - r.s[i - 1]));
+        for (let i = last - 1; i >= 0; i--) r.y[i] = Math.max(r.y[i], r.y[i + 1] - GRADE * (r.s[i + 1] - r.s[i]));
+        if (r.y[0] > a.y + 1e-6) { a.y = r.y[0]; changed = true; }
+        if (r.y[last] > b.y + 1e-6) { b.y = r.y[last]; changed = true; }
       }
     }
-    if (!crossings.length) continue;
-    const prof = road.y.slice();
-    for (const c of crossings) {
-      const sc = road.s[c.i];
-      const halfSpan = (c.river.w / 2 + 24) / Math.max(0.45, c.sin);
-      let i0 = c.i, i1 = c.i;
-      for (let i = 0; i < road.pts.length; i++) {
-        const off = Math.abs(road.s[i] - sc);
-        const want = DECK + WORLD.lift - GRADE * Math.max(0, off - halfSpan);
-        if (want > prof[i]) prof[i] = want;
-        if (off <= halfSpan) { i0 = Math.min(i0, i); i1 = Math.max(i1, i); }
-      }
-      road.bridges.push({ i0, i1, river: c.river.id });
+    for (const r of roads) {
+      r.y[0] = nodeMap.get(r.from)!.y;
+      r.y[r.pts.length - 1] = nodeMap.get(r.to)!.y;
     }
-    // round the kinks at the top and foot of each ramp (vertical curves)
-    const k = 6;
-    const raised = prof.map((v, i) => v > road.y[i] + 1e-6);
-    road.y = prof.map((v, i) => {
+  };
+  relax();
+  // round the kinks at the top and foot of each ramp (vertical curves), then make it all meet again
+  for (const r of roads) {
+    const base = r.pts.map((p) => baseHeight(p.x, p.z) + WORLD.lift);
+    const raised = r.y.map((v, i) => v > base[i] + 1e-6);
+    if (!raised.some(Boolean)) continue;
+    const k = 6, src = r.y.slice(), n = src.length;
+    for (let i = 1; i < n - 1; i++) {
       let near = false;
-      for (let j = Math.max(0, i - k); j <= Math.min(prof.length - 1, i + k) && !near; j++) near = raised[j];
-      if (!near) return v;
-      let sum = 0, n = 0;
-      for (let j = Math.max(0, i - k); j <= Math.min(prof.length - 1, i + k); j++) { sum += prof[j]; n++; }
-      return Math.max(sum / n, road.y[i]);
-    });
+      for (let j = Math.max(0, i - k); j <= Math.min(n - 1, i + k) && !near; j++) near = raised[j];
+      if (!near) continue;
+      const kk = Math.min(k, i, n - 1 - i);
+      let sum = 0;
+      for (let j = i - kk; j <= i + kk; j++) sum += src[j];
+      r.y[i] = Math.max(sum / (2 * kk + 1), src[i]);
+    }
   }
+  relax();
 
-  const roadGrid = new SegmentGrid<Road>(48);
+  const roadGrid = new SegmentGrid<Road>(32);
   for (const r of roads) for (let i = 0; i < r.pts.length - 1; i++) roadGrid.add(r.pts[i].x, r.pts[i].z, r.pts[i + 1].x, r.pts[i + 1].z, r, i);
-
-  // ---- the port: a paved yard along the Tapi, from the quay to the end of the road ----
-  const hz = pl.get('hazira')!;
-  const tapi = rivers.find((r) => r.id === 'tapi')!;
-  const tn = nearestOnLine(tapi.pts, hz.x, hz.z);
-  const ta = tapi.pts[tn.i], tb = tapi.pts[tn.i + 1];
-  const tl = Math.hypot(tb.x - ta.x, tb.z - ta.z);
-  const ax = (tb.x - ta.x) / tl, az = (tb.z - ta.z) / tl;
-  const quay = tapi.w / 2 + 2;
-  const inward = { x: (hz.x - tn.x) / tn.d, z: (hz.z - tn.z) / tn.d };
-  const depth = tn.d - quay + 14;
-  const port: Port = {
-    x: tn.x + inward.x * (quay + depth / 2), z: tn.z + inward.z * (quay + depth / 2), ax, az,
-    halfLen: 230, halfDepth: depth / 2, y: baseHeight(hz.x, hz.z) + WORLD.lift,
-  };
-  const portLocal = (x: number, z: number) => {
-    const dx = x - port.x, dz = z - port.z;
-    return { u: dx * port.ax + dz * port.az, v: -dx * port.az + dz * port.ax };
-  };
-  const portDist = (x: number, z: number) => {
-    const { u, v } = portLocal(x, z);
-    return Math.hypot(Math.max(0, Math.abs(u) - port.halfLen), Math.max(0, Math.abs(v) - port.halfDepth));
-  };
-
-  // the road into the port runs level with the paving
-  for (const r of roads) for (let i = 0; i < r.pts.length; i++) {
-    const d = portDist(r.pts[i].x, r.pts[i].z);
-    if (d < 40) r.y[i] = lerp(port.y, r.y[i], smoothstep(0, 40, d));
+  const NC = 64;
+  const nodeCells = new Map<number, Node[]>();
+  const nkey = (cx: number, cz: number) => (cx + 4096) * 8192 + (cz + 4096);
+  for (const n of nodes) {
+    const k = nkey(Math.floor(n.x / NC), Math.floor(n.z / NC));
+    let l = nodeCells.get(k);
+    if (!l) nodeCells.set(k, (l = []));
+    l.push(n);
   }
+  const nodesNear = (x: number, z: number, r: number, visit: (n: Node, d: number) => void) => {
+    for (let cx = Math.floor((x - r) / NC); cx <= Math.floor((x + r) / NC); cx++)
+      for (let cz = Math.floor((z - r) / NC); cz <= Math.floor((z + r) / NC); cz++)
+        for (const n of nodeCells.get(nkey(cx, cz)) ?? []) {
+          const d = Math.hypot(n.x - x, n.z - z);
+          if (d <= r) visit(n, d);
+        }
+  };
 
-  // ---- toll plaza ----
-  const nh = byId.get(TOLL.road)!;
-  const tp = project(TOLL.at);
-  const ti = nearestIndex(nh.pts, tp);
-  const toll = { road: nh.id, i: ti, x: nh.pts[ti].x, z: nh.pts[ti].z, names: TOLL.names };
+  // ---- places, and the nodes routes to them end at ----
+  const places: Place[] = PLACES.map((p) => ({ ...p, ...project(p.at) }));
+  const alias: Record<string, string> = { depot: 'depot' };
+  for (const p of places) {
+    let best: Node | null = null, bd = Infinity;
+    for (const n of nodes) {
+      const d = Math.hypot(n.x - p.x, n.z - p.z);
+      if (d >= bd) continue;
+      if (p.beyondKm) {
+        if (n.kind === 'edge' && byId.get(n.arms[0].road)!.cls === 'nh') { best = n; bd = d; }
+      } else if (n.kind === 'junction' && n.arms.length >= 3 && n.arms.some((a) => byId.get(a.road)!.cls !== 'lane')) { best = n; bd = d; }
+    }
+    if (best) alias[p.id] = best.id;
+  }
 
   // ---- the depot pad ----
-  const depotDist = (x: number, z: number) => {
-    const rect = (r: { x0: number; x1: number; z0: number; z1: number }) => Math.hypot(Math.max(0, r.x0 - x, x - r.x1), Math.max(0, r.z0 - z, z - r.z1));
-    return Math.min(rect(YARD.pad), rect(YARD.apron));
+  const rect = (r: { x0: number; x1: number; z0: number; z1: number }, x: number, z: number) => Math.hypot(Math.max(0, r.x0 - x, x - r.x1), Math.max(0, r.z0 - z, z - r.z1));
+  const depotDist = (x: number, z: number) => Math.min(rect(YARD.pad, x, z), rect(YARD.apron, x, z));
+
+  /** nearest road (by distance beyond its half width): surface height and distance; bridge decks skipped unless asked */
+  const nearRoad = (x: number, z: number, decks = false) => {
+    let by = 0, bdist = 0, bhalf = 0, bover = Infinity;
+    roadGrid.near(x, z, 52, (r, i, t, d) => {
+      if (!decks && r.deck[i] && r.deck[i + 1]) return;
+      const over = d - r.prof.half;
+      if (over >= bover) return;
+      bover = over; bdist = d; bhalf = r.prof.half; by = lerp(r.y[i], r.y[i + 1], t);
+    });
+    return bover === Infinity ? null : { y: by, d: bdist, half: bhalf, over: bover };
   };
-  const nodeList = [...nodes.values()];
+
+  // ---- Hazira port: a paved yard on the shore near the port, clear of roads ----
+  const port = findPort(places.find((p) => p.id === 'hazira')!, coastDist, waterDist, roadGrid, baseHeight);
+  const portDist = (x: number, z: number) => {
+    if (!port) return Infinity;
+    const dx = x - port.x, dz = z - port.z;
+    const u = dx * port.ax + dz * port.az, v = -dx * port.az + dz * port.ax;
+    return Math.hypot(Math.max(0, Math.abs(u) - port.halfLen), Math.max(0, Math.abs(v) - port.halfDepth));
+  };
+  const inYard = (x: number, z: number, margin: number) => depotDist(x, z) < margin || portDist(x, z) < margin;
+
+  // ---- toll plaza on NH 48: the sample nearest the real plaza, clear of junctions ----
+  let toll: World['toll'] = null;
+  {
+    const tp = project(TOLL.at);
+    let bd = 1500;
+    for (const r of roads) {
+      if (r.cls !== 'nh' || r.ref !== TOLL.ref) continue;
+      for (let i = 30; i < r.pts.length - 30; i++) {
+        const d = Math.hypot(r.pts[i].x - tp.x, r.pts[i].z - tp.z);
+        if (d >= bd || r.deck[i]) continue;
+        let clear = true;
+        nodesNear(r.pts[i].x, r.pts[i].z, 110, () => { clear = false; });
+        if (clear) { bd = d; toll = { road: r.id, i, x: r.pts[i].x, z: r.pts[i].z, names: TOLL.names }; }
+      }
+    }
+  }
 
   const natural = (x: number, z: number) => {
     const cd = coastDist(x, z);
     const h = baseHeight(x, z);
     if (cd < 0) return lerp(h, -4.5, smoothstep(0, 150, -cd));
     const detail = (fbm(x / 230, z / 230, 5, 3) - 0.5) * 1.1 * smoothstep(150, 400, Math.hypot(x, z));
-    return h + detail * smoothstep(0, 200, cd);
-  };
-
-  /** nearest road (by distance beyond its half width): surface height and distance from the centre */
-  const nearRoad = (x: number, z: number) => {
-    let best: { y: number; d: number; half: number; over: number } | null = null;
-    roadGrid.near(x, z, 52, (r, i, t, d) => {
-      const over = d - r.prof.half;
-      if (best && over >= best.over) return;
-      best = { y: lerp(r.y[i], r.y[i + 1], t), d, half: r.prof.half, over };
-    });
-    return best as { y: number; d: number; half: number; over: number } | null;
+    let t = h + detail * smoothstep(0, 200, cd);
+    // rivers and ponds: carved below the water line, with muddy banks
+    const wd = waterDist(x, z);
+    if (wd < 22) {
+      const bed = wd < 0 ? WORLD.water - 0.6 - Math.min(2.2, -wd * 0.3) : lerp(WORLD.water - 0.6, t, smoothstep(0, 22, wd));
+      if (bed < t) t = bed;
+    }
+    return t;
   };
 
   const terrain = (x: number, z: number) => {
@@ -325,55 +618,98 @@ function buildWorld(): World {
     // roads: flat beside the paving, then blend back to the land
     const r = nearRoad(x, z);
     if (r) {
-      const flat = r.half + 14;
+      const flat = r.half + 12;
       t = lerp(r.y - UNDER, t, smoothstep(flat, flat + 26, r.d));
     }
-    for (const n of nodeList) {
-      if (n.r <= 0 || (r && r.d < r.half + 14)) continue;
-      const d = Math.hypot(x - n.x, z - n.z);
-      if (d < n.r + 40) t = lerp(n.y - UNDER, t, smoothstep(n.r + 14, n.r + 40, d));
+    if (!r || r.d >= r.half + 12) {
+      let best: Node | null = null, bo = Infinity;
+      nodesNear(x, z, 60, (n, d) => { if (n.r > 0 && d - n.r < bo) { bo = d - n.r; best = n; } });
+      if (best && bo < 40) t = lerp((best as Node).y - UNDER, t, smoothstep(14, 40, bo));
     }
-    // rivers carve their channels (under bridges too)
-    riverGrid.near(x, z, 80, (rv, _i, _t, d) => {
-      const half = rv.w / 2;
-      if (d > half + 24) return;
-      const bed = d < half ? WORLD.water - 2.6 + 2.0 * (d / half) ** 2 : lerp(WORLD.water - 0.6, t, smoothstep(half, half + 22, d));
-      if (bed < t) t = bed;
-    });
     // the depot and the port are flat paved yards
     const dd = depotDist(x, z);
     if (dd < 24) t = lerp(-UNDER + WORLD.lift - 0.02, t, smoothstep(3, 24, dd));
-    const pd = portDist(x, z);
-    if (pd < 30) t = lerp(port.y - UNDER, t, smoothstep(0, 30, pd));
+    if (port) {
+      const pd = portDist(x, z);
+      if (pd < 30) t = lerp(port.y - UNDER, t, smoothstep(0, 30, pd));
+    }
     return t;
   };
 
   const ground = (x: number, z: number) => {
     if (depotDist(x, z) < 2 || portDist(x, z) < 2) return GROUND.concrete;
     const cd = coastDist(x, z);
-    if (cd < 60) return GROUND.sand;
-    let nearRiver = false;
-    riverGrid.near(x, z, 60, (rv, _i, _t, d) => { if (d < rv.w / 2 + 14) nearRiver = true; });
-    if (nearRiver) return GROUND.mud;
-    const r = nearRoad(x, z);
-    if (r && r.over < VERGE + 5) return GROUND.dirt;
-    for (const p of places) if (p.radius > 0 && Math.hypot(x - p.x, z - p.z) < p.radius * 0.9) return GROUND.town;
+    if (cd < 30) return GROUND.sand;
+    if (waterDist(x, z) < 6) return GROUND.mud;
+    const r = nearRoad(x, z, true);
+    if (r && r.over < VERGE + 3) return GROUND.dirt;
+    const lu = landuse(x, z);
+    if (lu === LANDUSE.industry) return GROUND.concrete;
+    if (lu === LANDUSE.commerce) return GROUND.town;
+    if (lu === LANDUSE.park) return GROUND.park;
+    if (lu === LANDUSE.trees) return GROUND.orchard;
+    if (density(x, z) > 0.1) return GROUND.town;
     if (r && r.over < 14) return GROUND.grass;
     // fields: a rotated patchwork of plots
     const u = x * 0.94 + z * 0.34, v = -x * 0.34 + z * 0.94;
-    const cell = Math.floor(u / 70) * 7919 + Math.floor(v / 46) * 104729;
+    const cell = Math.floor(u / 40) * 7919 + Math.floor(v / 28) * 104729;
     const k = ((cell * 2654435761) >>> 0) / 4294967296;
     return k < 0.38 ? GROUND.cropGreen : k < 0.62 ? GROUND.cropDry : GROUND.grass;
   };
 
-  const b0 = project([BOUNDS.north, BOUNDS.west]), b1 = project([BOUNDS.south, BOUNDS.east]);
-  const bounds = { x0: b0.x, x1: b1.x, z0: b0.z, z1: b1.z };
+  // tiles: every 1 km square of the box that is not open sea
   const tiles: [number, number][] = [];
   const T = WORLD.tile;
-  for (let tx = Math.floor(bounds.x0 / T); tx <= Math.floor(bounds.x1 / T); tx++)
-    for (let tz = Math.floor(bounds.z0 / T); tz <= Math.floor(bounds.z1 / T); tz++) tiles.push([tx, tz]);
+  for (let tx = Math.floor(bounds.x0 / T); tx <= Math.floor((bounds.x1 - 1) / T); tx++)
+    for (let tz = Math.floor(bounds.z0 / T); tz <= Math.floor((bounds.z1 - 1) / T); tz++) {
+      let land = false;
+      for (let i = 0; i <= 8 && !land; i++) for (let j = 0; j <= 8 && !land; j++) land = coastDist(tx * T + (i * T) / 8, tz * T + (j * T) / 8) > -250;
+      if (land) tiles.push([tx, tz]);
+    }
 
-  return { places, roads, nodes: nodeList, rivers, coast, port, toll, bounds, tiles, baseHeight, terrain, ground, coastDist, roadGrid, riverGrid };
+  const outline = (rings: P2[][], tol: number, minArea: number) => rings.map((r) => simplify([...r, r[0]], tol)).filter((r) => {
+    let a = 0;
+    for (let i = 0; i < r.length - 1; i++) a += r[i].x * r[i + 1].z - r[i + 1].x * r[i].z;
+    return Math.abs(a / 2) > minArea;
+  });
+
+  return {
+    places, roads, nodes, rail: data.rail.map((p) => resample(decode(p, Q), 8)),
+    sea: outline(sea, 6, 4000), water: outline(inland, 3, 300),
+    port, toll, bounds, tiles, alias,
+    baseHeight, terrain, ground, coastDist, waterDist, density, floors, landuse, inYard, roadGrid, nodesNear,
+  };
+}
+
+/** A container yard by the water near Hazira: land, no roads on it, the quay side on the water. */
+function findPort(hz: Place, coastDist: (x: number, z: number) => number, waterDist: (x: number, z: number) => number, roadGrid: SegmentGrid<Road>, baseHeight: (x: number, z: number) => number): Port | null {
+  const halfLen = 170, halfDepth = 65;
+  for (let r = 0; r < 2500; r += 30) {
+    const n = Math.max(1, Math.round((2 * Math.PI * r) / 30));
+    for (let k = 0; k < n; k++) {
+      const a = (k / n) * Math.PI * 2;
+      const x = hz.x + Math.cos(a) * r, z = hz.z + Math.sin(a) * r;
+      // the shore direction: up the slope of the distance to the water is inland
+      const e = 20;
+      const gx = waterDist(x + e, z) - waterDist(x - e, z), gz = waterDist(x, z + e) - waterDist(x, z - e);
+      const gl = Math.hypot(gx, gz);
+      if (gl < 1e-3) continue;
+      const vx = gx / gl, vz = gz / gl;
+      // u axis with v = (-az, ax): ax = vz, az = -vx
+      const ax = vz, az = -vx;
+      const quay = waterDist(x - vx * halfDepth, z - vz * halfDepth);
+      if (quay > 25 || quay < 2) continue;
+      let ok = true;
+      for (let u = -halfLen; u <= halfLen && ok; u += 20) for (let v = -halfDepth + 8; v <= halfDepth && ok; v += 16) {
+        const px = x + u * ax + v * vx, pz = z + u * az + v * vz;
+        if (waterDist(px, pz) < 6 || coastDist(px, pz) < 6) ok = false;
+        else roadGrid.near(px, pz, 22, (rd, _i, _t, d) => { if (d < rd.prof.half + 10) ok = false; });
+      }
+      if (!ok) continue;
+      return { x, z, ax, az, halfLen, halfDepth, y: baseHeight(x, z) + WORLD.lift };
+    }
+  }
+  return null;
 }
 
 /** Index of the sample nearest to a point. */
@@ -385,26 +721,3 @@ export function nearestIndex(pts: P2[], p: P2): number {
   }
   return best;
 }
-
-function segX(a: P2, b: P2, c: P2, d: P2): boolean {
-  const o = (p: P2, q: P2, r: P2) => (q.x - p.x) * (r.z - p.z) - (q.z - p.z) * (r.x - p.x);
-  return o(a, b, c) * o(a, b, d) < 0 && o(c, d, a) * o(c, d, b) < 0;
-}
-
-/** Sideways wander, faded to nothing near the fixed points (junctions and towns). */
-function meander(pts: P2[], fixed: P2[], amp: number, id: string): P2[] {
-  const s = lengths(pts);
-  const seed = [...id].reduce((a, c) => a * 31 + c.charCodeAt(0), 7) & 0xffff;
-  const fixedS = fixed.map((f) => s[nearestIndex(pts, f)]);
-  const out = pts.map((p, i) => {
-    const f = Math.min(...fixedS.map((fs) => smoothstep(0, 260, Math.abs(s[i] - fs))));
-    const m = (fbm(s[i] / 420, 0.5, seed, 2) - 0.5) * 2 * amp * f;
-    const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
-    const L = Math.hypot(b.x - a.x, b.z - a.z) || 1;
-    // left of travel is (dz, -dx)
-    return { x: p.x + ((b.z - a.z) / L) * m, z: p.z - ((b.x - a.x) / L) * m };
-  });
-  return resample(out, STEP);
-}
-
-export type { RoadSrc };

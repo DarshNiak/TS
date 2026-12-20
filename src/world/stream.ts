@@ -4,7 +4,8 @@
 import { WORLD } from '../data/navsari';
 import { RAPIER } from '../sim/physics';
 import { surface } from './roadmesh';
-import { tileHeights, tileKey, type TileData, type WorldIndex } from './tiles';
+import { tileHeights, tileKey } from './codec';
+import type { TileData, WorldIndex } from './tiles';
 
 export interface TileSource {
   /** a tile's data; synchronous sources return it directly */

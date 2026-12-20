@@ -1,14 +1,20 @@
 // World pipeline, stage 2: buildings, trees, signs, landmarks and the 1 km map tiles the game
-// streams. A tile holds its terrain heights and ground classes, the road pieces whose
-// segments start in it, and everything placed in it. The same tiles feed the renderer and the
-// physics, so what you see is what you hit. Deterministic.
-import { PLACES, WORLD, type Names } from '../data/navsari';
-import { YARD } from '../data/yard';
+// streams. Buildings follow the real towns: how much of the ground is built on (from the real
+// building footprints) decides how close the shops and houses stand along each street and how
+// many fill the blocks behind; the real floor counts decide their height. A tile holds its
+// terrain heights and ground classes, the road pieces whose segments start in it, and
+// everything placed in it. The same tiles feed the renderer and the physics, so what you see
+// is what you hit. Deterministic. Runs in Node (the browser only reads tiles).
+import { WORLD, type Names } from '../data/navsari';
 import { Rng } from '../sim/rng';
-import { fbm, hash1, realKm, type P2 } from './geo';
-import { getWorld, GROUND, PROFILES, STEP, VERGE, type Node, type Road, type World } from './pipeline';
+import { b64 } from './codec';
+import { fbm, hash1, realKm, SegmentGrid, type P2 } from './geo';
+import { getWorld, LANDUSE, PROFILES, STEP, VERGE, type Node, type Road, type World } from './pipeline';
+import { RANK } from './profiles';
 
-export const TILE_VERSION = 1;
+export { tileHeights, tileKey, unb64 } from './codec';
+
+export const TILE_VERSION = 2;
 
 export interface RoadPiece {
   id: string;
@@ -46,6 +52,9 @@ export interface Box {
   solid: 0 | 1;
 }
 
+/** Building styles, in the colour number's upper bits (colour = palette + 16 · style). */
+export const BUILDING_STYLE = { house: 0, shop: 1, shed: 2, tower: 3 } as const;
+
 export interface TileData {
   v: number;
   tx: number; tz: number;
@@ -58,10 +67,14 @@ export interface TileData {
   g: string;
   roads: RoadPiece[];
   discs: Disc[];
-  /** x, z, y, w, d, h, rot, colour — 8 numbers per building */
+  /** x, z, y, w, d, h, rot, colour — 8 numbers per building; these are solid */
   buildings: number[];
+  /** the same for buildings set back from every road (drawn, not solid) */
+  fill: number[];
   /** x, y, z, scale, kind (0 broadleaf, 1 palm, 2 orchard) — 5 per tree */
   trees: number[];
+  /** railway pieces: x, y, z per point, every 8 m */
+  rail: number[][];
   signs: Sign[];
   boxes: Box[];
 }
@@ -74,11 +87,15 @@ export interface WorldIndex {
   tiles: [number, number][];
   bounds: World['bounds'];
   places: { id: string; n: Names; kind: string; x: number; z: number; r: number }[];
-  /** roads every 8 m: x, z pairs */
+  /** roads every 8 m (lanes every 16 m): x, z pairs */
   roads: { id: string; cls: Road['cls']; ref?: string; n: Names; half: number; p: number[]; from: string; to: string }[];
-  rivers: { id: string; n: Names; w: number; p: number[] }[];
-  coast: number[];
+  /** sea and inland water outlines: x, z pairs per ring */
+  sea: number[][];
+  lakes: number[][];
+  rail: number[][];
   nodes: { id: string; x: number; z: number; kind: Node['kind'] }[];
+  /** place id (and 'depot') to its node id */
+  alias: Record<string, string>;
 }
 
 const r1 = (v: number) => Math.round(v * 10) / 10;
@@ -89,7 +106,7 @@ const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 
 // ---------------------------------------------------------------- props
 
-interface Props { buildings: number[][]; trees: number[][]; signs: Sign[]; boxes: Box[] }
+interface Props { buildings: number[][]; fill: number[][]; trees: number[][]; signs: Sign[]; boxes: Box[] }
 
 let props: Props | null = null;
 export function getProps(): Props {
@@ -99,6 +116,7 @@ export function getProps(): Props {
 
 function makeProps(w: World): Props {
   const buildings: number[][] = [];
+  const fill: number[][] = [];
   const trees: number[][] = [];
   const signs: Sign[] = [];
   const boxes: Box[] = [];
@@ -107,6 +125,8 @@ function makeProps(w: World): Props {
   const key = (cx: number, cz: number) => (cx + 50000) * 100000 + (cz + 50000);
   const roadById = new Map(w.roads.map((r) => [r.id, r]));
   const placeById = new Map(w.places.map((p) => [p.id, p]));
+  const railGrid = new SegmentGrid<number>(32);
+  w.rail.forEach((l, k) => { for (let i = 0; i < l.length - 1; i++) railGrid.add(l[i].x, l[i].z, l[i + 1].x, l[i + 1].z, k, i); });
 
   const rectCells = (x: number, z: number, hw: number, hd: number, rot: number, visit: (k: number) => boolean | void) => {
     const c = Math.cos(rot), s = Math.sin(rot);
@@ -125,76 +145,103 @@ function makeProps(w: World): Props {
     w.roadGrid.near(x, z, 10 + margin + 2, (r, _i, _t, d) => { if (d < r.prof.half + margin) ok = false; });
     return ok;
   };
+  const railClear = (x: number, z: number, margin: number) => {
+    let ok = true;
+    railGrid.near(x, z, margin, () => { ok = false; });
+    return ok;
+  };
+  const nodeClear = (x: number, z: number, margin: number) => {
+    let ok = true;
+    w.nodesNear(x, z, 30 + margin, (n, d) => { if (n.r > 0 && d < n.r + margin) ok = false; });
+    return ok;
+  };
   const siteClear = (x: number, z: number, hw: number, hd: number, rot: number, roadMargin: number) => {
     const c = Math.cos(rot), s = Math.sin(rot);
-    const pts = [[0, 0], [hw, hd], [hw, -hd], [-hw, hd], [-hw, -hd]].map(([u, v]) => ({ x: x + u * c + v * s, z: z - u * s + v * c }));
+    const pts = [[0, 0], [hw, hd], [hw, -hd], [-hw, hd], [-hw, -hd], [hw, 0], [-hw, 0], [0, hd], [0, -hd]].map(([u, v]) => ({ x: x + u * c + v * s, z: z - u * s + v * c }));
     for (const p of pts) {
       if (!roadClear(p.x, p.z, roadMargin)) return false;
-      if (w.coastDist(p.x, p.z) < 40) return false;
-      let wet = false;
-      w.riverGrid.near(p.x, p.z, 60, (rv, _i, _t, d) => { if (d < rv.w / 2 + 12) wet = true; });
-      if (wet) return false;
-      if (p.x > YARD.pad.x0 - 15 && p.x < YARD.pad.x1 + 15 && p.z > YARD.pad.z0 - 15 && p.z < YARD.apron.z1 + 15) return false;
-      for (const n of w.nodes) if (n.r > 0 && Math.hypot(p.x - n.x, p.z - n.z) < n.r + 6) return false;
-      const dx = p.x - w.port.x, dz = p.z - w.port.z;
-      const u = dx * w.port.ax + dz * w.port.az, v = -dx * w.port.az + dz * w.port.ax;
-      if (Math.abs(u) < w.port.halfLen + 30 && Math.abs(v) < w.port.halfDepth + 30) return false;
+      if (w.waterDist(p.x, p.z) < 8 || w.coastDist(p.x, p.z) < 30) return false;
+      if (w.inYard(p.x, p.z, 15) || !nodeClear(p.x, p.z, 6) || !railClear(p.x, p.z, 7)) return false;
     }
     return rectCells(x, z, hw + 0.6, hd + 0.6, rot, (k) => !occ.has(k));
   };
-  const place = (x: number, z: number, bw: number, bd: number, floors: number, rot: number, colour: number) => {
+  const place = (into: number[][], x: number, z: number, bw: number, bd: number, floors: number, rot: number, colour: number) => {
     rectCells(x, z, bw / 2 + 0.6, bd / 2 + 0.6, rot, (k) => { occ.add(k); });
-    buildings.push([r1(x), r1(z), r2(w.terrain(x, z)), r1(bw), r1(bd), r1(floors * 3.1 + 0.7), r2(rot), colour]);
+    into.push([r1(x), r1(z), r2(w.terrain(x, z)), r1(bw), r1(bd), r1(floors * 3.1 + 0.7), r2(rot), colour]);
+  };
+  /** floors for a building here: the real typical count, varied, else from how dense the town is */
+  const floorsHere = (x: number, z: number, rng: Rng) => {
+    const real = w.floors(x, z), d = w.density(x, z);
+    const f = real > 0 ? real + rng.int(-1, 1) : 1 + Math.floor(d * 7 * rng.next() + rng.next() * 1.3);
+    return Math.max(1, Math.min(real > 8 ? 24 : 12, f));
+  };
+  const nearestRoad = (x: number, z: number, r: number) => {
+    let best: { road: Road; i: number; d: number } | null = null;
+    w.roadGrid.near(x, z, r, (road, i, _t, d) => { if (!best || d < best.d) best = { road, i, d }; });
+    return best as { road: Road; i: number; d: number } | null;
   };
 
-  // --- buildings: shop-lined frontage along the roads through each town, then the lanes behind
-  for (const p of w.places) {
-    if (p.radius <= 0) continue;
-    const rng = new Rng(hash1([...p.id].reduce((a, c) => a * 31 + c.charCodeAt(0), 3) & 0xffffff) * 4294967296);
-    const floorsAt = (r: number) => 1 + Math.round((p.floors - 1) * Math.pow(Math.max(0, 1 - r / p.radius), 1.3) * rng.range(0.45, 1));
-    for (const road of w.roads) {
-      for (const side of [1, -1]) {
-        let s = 0;
-        const len = road.s[road.s.length - 1];
-        while (s < len) {
-          const bw = rng.range(7, 13);
-          const i = Math.min(road.pts.length - 2, Math.round(s / STEP));
-          const pt = road.pts[i];
-          const r = Math.hypot(pt.x - p.x, pt.z - p.z);
-          s += bw + rng.range(0.4, 2.5);
-          if (r > p.radius) { s += Math.max(0, (r - p.radius) * 0.5); continue; }
-          if (rng.next() > 0.95 - 0.55 * (r / p.radius) ** 1.5) continue;
-          const h = headingOf(road.pts[i], road.pts[i + 1]);
-          const bd = rng.range(9, 16);
-          const off = road.prof.half + VERGE + rng.range(2, 4.5) + bd / 2;
-          const l = left(h);
-          const x = pt.x + l.x * off * side, z = pt.z + l.z * off * side;
-          if (siteClear(x, z, bw / 2, bd / 2, h, VERGE + 1)) place(x, z, bw, bd, floorsAt(r), h, rng.int(0, 9));
+  // --- buildings along the streets: shops and houses where the real town is built up
+  const rng = new Rng(9001);
+  for (const road of w.roads) {
+    if (road.id === 'depot-lane') continue;
+    const len = road.s[road.s.length - 1];
+    for (const side of [1, -1]) {
+      let s = 4;
+      while (s < len - 4) {
+        const bw = rng.range(6, road.cls === 'lane' ? 10 : 13);
+        const i = Math.min(road.pts.length - 2, Math.round(s / STEP));
+        s += bw + rng.range(0.3, 2);
+        const pt = road.pts[i];
+        const h = headingOf(road.pts[i], road.pts[i + 1]);
+        const l = left(h);
+        const probe = road.prof.half + 12;
+        const dn = w.density(pt.x + l.x * probe * side, pt.z + l.z * probe * side);
+        if (dn < 0.015) { s += 10; continue; }
+        if (rng.next() > Math.min(0.97, dn * 3.4)) continue;
+        const bd = rng.range(8, 15);
+        const off = road.prof.half + VERGE + rng.range(1.2, 3) + bd / 2;
+        const x = pt.x + l.x * off * side, z = pt.z + l.z * off * side;
+        const busy = road.cls !== 'lane' && dn > 0.12;
+        const style = busy ? BUILDING_STYLE.shop : BUILDING_STYLE.house;
+        if (siteClear(x, z, bw / 2, bd / 2, h, VERGE + 0.8)) place(buildings, x, z, bw, bd, floorsHere(x, z, rng), h, rng.int(0, 9) + 16 * style);
+        // a second row behind in the denser parts
+        if (dn > 0.2 && rng.next() < dn * 2) {
+          const bd2 = rng.range(8, 13), off2 = off + bd / 2 + rng.range(1, 3) + bd2 / 2;
+          const x2 = pt.x + l.x * off2 * side, z2 = pt.z + l.z * off2 * side;
+          if (siteClear(x2, z2, bw / 2, bd2 / 2, h, VERGE + 4)) place(buildings, x2, z2, bw, bd2, floorsHere(x2, z2, rng), h, rng.int(0, 9));
         }
       }
     }
-    const grid = rng.range(0, Math.PI / 2);
-    for (let gx = -p.radius; gx <= p.radius; gx += 15) for (let gz = -p.radius; gz <= p.radius; gz += 15) {
-      const x = p.x + gx + rng.range(-4, 4), z = p.z + gz + rng.range(-4, 4);
-      const r = Math.hypot(x - p.x, z - p.z);
-      if (r > p.radius || rng.next() > 0.85 * (1 - (r / p.radius) ** 2)) continue;
-      const bw = rng.range(8, 14), bd = rng.range(8, 14), rot = grid + rng.range(-0.08, 0.08);
-      if (siteClear(x, z, bw / 2, bd / 2, rot, VERGE + 5)) place(x, z, bw, bd, Math.max(1, floorsAt(r) - 1), rot, rng.int(0, 9));
-    }
+  }
+  // --- the blocks behind: filled as densely as the real town, lined up with the nearest street
+  const b = w.bounds;
+  for (let gx = b.x0; gx < b.x1; gx += 13) for (let gz = b.z0; gz < b.z1; gz += 13) {
+    const x = gx + rng.range(-3, 3), z = gz + rng.range(-3, 3);
+    const dn = w.density(x, z);
+    if (dn < 0.06 || rng.next() > Math.min(0.9, dn * 2.4)) continue;
+    const near = nearestRoad(x, z, 80);
+    const rot = near ? headingOf(near.road.pts[near.i], near.road.pts[near.i + 1]) + rng.range(-0.05, 0.05) : hash1(Math.floor(x / 200) * 977 + Math.floor(z / 200)) * Math.PI;
+    const bw = rng.range(7, 13), bd = rng.range(7, 13);
+    if (!siteClear(x, z, bw / 2, bd / 2, rot, VERGE + 3)) continue;
+    const solid = near && near.d < near.road.prof.half + 26;
+    place(solid ? buildings : fill, x, z, bw, bd, Math.max(1, floorsHere(x, z, rng) - (solid ? 0 : rng.int(0, 1))), rot, rng.int(0, 9) + (dn > 0.35 && floorsHere(x, z, rng) > 7 ? 16 * BUILDING_STYLE.tower : 0));
+  }
+  // --- industrial estates: big sheds
+  for (let gx = b.x0; gx < b.x1; gx += 46) for (let gz = b.z0; gz < b.z1; gz += 46) {
+    const x = gx + rng.range(-8, 8), z = gz + rng.range(-8, 8);
+    if (w.landuse(x, z) !== LANDUSE.industry || rng.next() > 0.6) continue;
+    const near = nearestRoad(x, z, 120);
+    const rot = near ? headingOf(near.road.pts[near.i], near.road.pts[near.i + 1]) : 0;
+    const bw = rng.range(22, 40), bd = rng.range(14, 26);
+    if (siteClear(x, z, bw / 2, bd / 2, rot, VERGE + 4)) place(buildings, x, z, bw, bd, rng.range(1.8, 3.4), rot, rng.int(0, 9) + 16 * BUILDING_STYLE.shed);
   }
 
-  // --- trees: roadside avenues, chikoo and mango orchards near Gandevi and Amalsad, palms by the sea
-  const rng = new Rng(4242);
-  const inTown = (x: number, z: number) => w.places.some((p) => p.radius > 0 && Math.hypot(x - p.x, z - p.z) < p.radius + 20);
+  // --- trees: roadside avenues, orchards, parks, palms by the sea, and trees scattered over the fields
   const treeOk = (x: number, z: number, rad: number) => {
     if (!roadClear(x, z, VERGE + 2.5 + rad)) return false;
-    let wet = false;
-    w.riverGrid.near(x, z, 60, (rv, _i, _t, d) => { if (d < rv.w / 2 + 6) wet = true; });
-    if (wet) return false;
-    if (x > YARD.pad.x0 - 8 && x < YARD.pad.x1 + 8 && z > YARD.pad.z0 - 8 && z < YARD.apron.z1 + 8) return false;
-    for (const n of w.nodes) if (n.r > 0 && Math.hypot(x - n.x, z - n.z) < n.r + 4) return false;
-    const dx = x - w.port.x, dz = z - w.port.z;
-    if (Math.abs(dx * w.port.ax + dz * w.port.az) < w.port.halfLen + 15 && Math.abs(-dx * w.port.az + dz * w.port.ax) < w.port.halfDepth + 15) return false;
+    if (w.waterDist(x, z) < 5 || w.coastDist(x, z) < 25) return false;
+    if (w.inYard(x, z, 8) || !nodeClear(x, z, 4) || !railClear(x, z, 6)) return false;
     let free = true;
     rectCells(x, z, rad, rad, 0, (k) => { if (occ.has(k)) free = false; });
     return free;
@@ -203,127 +250,134 @@ function makeProps(w: World): Props {
     rectCells(x, z, 1, 1, 0, (k) => { occ.add(k); });
     trees.push([r1(x), r2(w.terrain(x, z)), r1(z), r2(scale), kind]);
   };
-  // avenues
   for (const road of w.roads) {
-    if (road.cls === 'town') continue;
+    if (RANK[road.cls] < RANK.sh) continue;
     for (const side of [1, -1]) for (let i = 0; i < road.pts.length - 1; i += 3 + (i % 2)) {
       if (rng.next() > 0.55) continue;
       const pt = road.pts[i];
-      if (inTown(pt.x, pt.z)) continue;
+      if (w.density(pt.x, pt.z) > 0.05) continue;
       const l = left(headingOf(road.pts[i], road.pts[i + 1]));
       const off = road.prof.half + VERGE + rng.range(4, 7);
       const x = pt.x + l.x * off * side, z = pt.z + l.z * off * side;
       if (treeOk(x, z, 1.5)) addTree(x, z, rng.range(0.8, 1.3), w.coastDist(x, z) < 400 ? 1 : 0);
     }
   }
-  // orchards: patches of rows
-  const orchardTowns = ['amalsad', 'gandevi', 'bilimora', 'eru'].map((id) => placeById.get(id)!);
-  for (const t of orchardTowns) {
-    for (let k = 0; k < 7; k++) {
-      const a = rng.range(0, Math.PI * 2), d = rng.range(t.radius + 60, t.radius + 520);
-      const cx = t.x + Math.cos(a) * d, cz = t.z + Math.sin(a) * d;
-      const rot = rng.range(0, Math.PI), c = Math.cos(rot), s = Math.sin(rot);
-      const nu = rng.int(5, 11), nv = rng.int(4, 8);
-      for (let u = 0; u < nu; u++) for (let v = 0; v < nv; v++) {
-        const lu = (u - nu / 2) * 8, lv = (v - nv / 2) * 8;
-        const x = cx + lu * c + lv * s, z = cz - lu * s + lv * c;
-        if (w.coastDist(x, z) > 60 && treeOk(x, z, 1.2)) addTree(x, z, rng.range(0.75, 0.95), 2);
-      }
+  // orchards (mango and chikoo, in rows) where the data has them, parks, and scattered trees
+  for (let gx = b.x0; gx < b.x1; gx += 8) for (let gz = b.z0; gz < b.z1; gz += 8) {
+    const lu = w.landuse(gx, gz);
+    if (lu === LANDUSE.trees) {
+      if (rng.next() < 0.8 && treeOk(gx, gz, 1.2)) addTree(gx + rng.range(-0.5, 0.5), gz + rng.range(-0.5, 0.5), rng.range(0.75, 0.95), 2);
+    } else if (lu === LANDUSE.park) {
+      if (rng.next() < 0.12 && treeOk(gx, gz, 1.5)) addTree(gx + rng.range(-3, 3), gz + rng.range(-3, 3), rng.range(0.8, 1.4), 0);
     }
   }
-  // scattered trees and coconut palms
-  const b = w.bounds;
-  for (let x = b.x0; x < b.x1; x += 26) for (let z = b.z0; z < b.z1; z += 26) {
-    const jx = x + rng.range(-11, 11), jz = z + rng.range(-11, 11);
-    const cd = w.coastDist(jx, jz);
+  for (let gx = b.x0; gx < b.x1; gx += 24) for (let gz = b.z0; gz < b.z1; gz += 24) {
+    const x = gx + rng.range(-10, 10), z = gz + rng.range(-10, 10);
+    const cd = w.coastDist(x, z);
     if (cd < 30) continue;
-    const coastal = cd < 450;
-    const p = (coastal ? 0.35 : 0.07) + 0.3 * Math.max(0, fbm(jx / 300, jz / 300, 9, 2) - 0.55) * 4;
+    const coastal = cd < 500;
+    const dn = w.density(x, z);
+    const p = (coastal ? 0.32 : 0.07) + 0.3 * Math.max(0, fbm(x / 300, z / 300, 9, 2) - 0.55) * 4 + (dn > 0.02 && dn < 0.2 ? 0.15 : 0);
     if (rng.next() > p) continue;
-    if (inTown(jx, jz) && rng.next() > 0.25) continue;
-    if (treeOk(jx, jz, 1.5)) addTree(jx, jz, rng.range(0.7, 1.4), coastal && rng.next() < 0.8 ? 1 : 0);
+    if (dn > 0.2 && rng.next() > 0.3) continue;
+    if (treeOk(x, z, 1.5)) addTree(x, z, rng.range(0.7, 1.4), (coastal && rng.next() < 0.75) || (dn > 0.02 && rng.next() < 0.3) ? 1 : 0);
   }
 
-  // --- signs at junctions: one on each approach, listing where each exit goes
-  const arrivalSamples = Math.ceil(120 / STEP);
-  const destOf = (road: Road, i: number, dir: number) => {
-    const out: { n: Names; km: number }[] = [];
-    const stops = road.stops.filter((st) => (st.i - i) * dir > 0).sort((a, b) => (a.i - b.i) * dir);
-    const endNode = dir > 0 ? road.to : road.from;
-    const endIdx = dir > 0 ? road.pts.length - 1 : 0;
-    const list = [...stops];
-    if (!list.some((st) => st.place === endNode) && placeById.has(endNode)) list.push({ place: endNode, i: endIdx });
-    for (const st of list) {
-      const pl = placeById.get(st.place)!;
-      if (pl.kind === 'village' && !pl.beyondKm && pl.names.en !== 'NH 48') continue;
-      out.push({ n: pl.names, km: Math.round(realKm(Math.abs(road.s[st.i] - road.s[i])) + (pl.beyondKm ?? 0)) });
+  // --- signs at the junctions of the bigger roads: each approach lists where each exit goes
+  /** towns in a direction from a point: the nearest town and the nearest city, real km */
+  const named = w.places.filter((p) => p.kind !== 'village' || p.beyondKm);
+  const destinations = (x: number, z: number, h: number): { n: Names; km: number }[] => {
+    const cands: { p: typeof named[number]; km: number }[] = [];
+    for (const p of named) {
+      let px = p.x, pz = p.z, extra = 0;
+      if (p.beyondKm) {
+        const n = w.nodes.find((nd) => nd.id === w.alias[p.id]);
+        if (!n) continue;
+        px = n.x; pz = n.z; extra = p.beyondKm;
+      }
+      const d = Math.hypot(px - x, pz - z);
+      if (d < Math.max(150, p.radius * 0.6)) continue;
+      const bearing = Math.atan2(-(pz - z), px - x);
+      if (Math.abs(wrap(bearing - h)) > 0.6) continue;
+      cands.push({ p, km: Math.round(realKm(d) * 1.15 + extra) });
     }
-    if (out.length > 2) return [out[0], out[out.length - 1]];
-    return out;
+    cands.sort((a, c) => a.km - c.km);
+    const out = cands.slice(0, 1);
+    const big = cands.find((c) => (c.p.kind === 'city' || c.p.beyondKm) && c !== out[0]);
+    if (big) out.push(big);
+    return out.map((c) => ({ n: c.p.names, km: Math.max(1, c.km) }));
   };
+  const arrival = 120;
   for (const n of w.nodes) {
-    if (n.kind !== 'junction') continue;
-    const dirs: { road: Road; i: number; dir: number }[] = [];
-    for (const a of n.arms) {
+    if (n.kind !== 'junction' || n.arms.length < 3) continue;
+    const big = n.arms.filter((a) => RANK[roadById.get(a.road)!.cls] >= RANK.sh);
+    if (big.length < 2) continue;
+    const dirs = n.arms.map((a) => {
       const road = roadById.get(a.road)!;
-      if (a.i < road.pts.length - 1) dirs.push({ road, i: a.i, dir: 1 });
-      if (a.i > 0) dirs.push({ road, i: a.i, dir: -1 });
-    }
+      return { road, i: a.i, dir: a.i === 0 ? 1 : -1 };
+    }).filter((d) => d.road.cls !== 'lane');
     for (const app of dirs) {
-      const j = app.i + app.dir * arrivalSamples;
-      if (j < 0 || j >= app.road.pts.length) continue;
-      const k = Math.min(app.road.pts.length - 1, Math.max(0, j - app.dir));
+      if (RANK[app.road.cls] < RANK.sh) continue;
+      const len = app.road.s[app.road.s.length - 1];
+      if (len < 70) continue;
+      const back = Math.min(arrival, len * 0.6);
+      const j = app.dir > 0 ? Math.round(back / STEP) : app.road.pts.length - 1 - Math.round(back / STEP);
+      const k = j - app.dir;
+      if (k < 0 || k >= app.road.pts.length) continue;
       const travel = headingOf(app.road.pts[j], app.road.pts[k]);
       const rows: Sign['rows'] = [];
       for (const ex of dirs) {
         if (ex === app) continue;
         const m = Math.min(ex.road.pts.length - 1, Math.max(0, ex.i + ex.dir * 6));
-        const a = wrap(headingOf(ex.road.pts[ex.i], ex.road.pts[m]) - travel);
-        for (const d of destOf(ex.road, ex.i, ex.dir)) rows.push({ n: d.n, km: d.km, a: r2(a) });
+        const exitH = headingOf(ex.road.pts[ex.i], ex.road.pts[m]);
+        const a = wrap(exitH - travel);
+        for (const d of destinations(n.x, n.z, exitH)) if (!rows.some((r) => r.n.en === d.n.en)) rows.push({ n: d.n, km: d.km, a: r2(a) });
       }
       if (!rows.length) continue;
       rows.sort((p, q) => (q.a ?? 0) - (p.a ?? 0));
       const l = left(travel);
       const off = app.road.prof.half + VERGE + 2;
       const p = app.road.pts[j];
-      signs.push({ k: 'dir', x: r1(p.x + l.x * off), y: r2(w.terrain(p.x + l.x * off, p.z + l.z * off)), z: r1(p.z + l.z * off), h: r2(travel), cls: app.road.cls, ref: app.road.ref, rows: rows.slice(0, 5) });
+      const sx = p.x + l.x * off, sz = p.z + l.z * off;
+      if (!roadClear(sx, sz, 0.8)) continue;
+      signs.push({ k: 'dir', x: r1(sx), y: r2(w.terrain(sx, sz)), z: r1(sz), h: r2(travel), cls: app.road.cls, ref: app.road.ref, rows: rows.slice(0, 5) });
     }
   }
 
-  // --- town name boards where each road enters a town
+  // --- town name boards where the bigger roads enter a town
   for (const p of w.places) {
     if (p.radius <= 0) continue;
     const R = p.radius + 25;
     for (const road of w.roads) {
-      if (road.cls === 'town') continue;
+      if (RANK[road.cls] < RANK.sh) continue;
       for (let i = 1; i < road.pts.length; i++) {
         const a = road.pts[i - 1], c = road.pts[i];
         const ra = Math.hypot(a.x - p.x, a.z - p.z), rc = Math.hypot(c.x - p.x, c.z - p.z);
         if ((ra - R) * (rc - R) >= 0) continue;
         const dir = rc < ra ? 1 : -1; // travelling into town
-        const j = i;
         const travel = dir > 0 ? headingOf(a, c) : headingOf(c, a);
         const l = left(travel);
         const off = road.prof.half + VERGE + 1.5;
         const at = dir > 0 ? c : a;
-        signs.push({ k: 'town', x: r1(at.x + l.x * off), y: r2(w.terrain(at.x + l.x * off, at.z + l.z * off)), z: r1(at.z + l.z * off), h: r2(travel), cls: road.cls, rows: [{ n: p.names }] });
-        void j;
+        const sx = at.x + l.x * off, sz = at.z + l.z * off;
+        if (roadClear(sx, sz, 0.5)) signs.push({ k: 'town', x: r1(sx), y: r2(w.terrain(sx, sz)), z: r1(sz), h: r2(travel), cls: road.cls, rows: [{ n: p.names }] });
       }
     }
   }
 
-  // --- milestones every 5 real km, white with a yellow (NH) or green (SH) top
+  // --- milestones every 5 real km on the long stretches, white with a yellow (NH) or green top
   const every = 5000 * WORLD.scale;
   for (const road of w.roads) {
-    if (road.cls === 'town') continue;
-    for (let s = every; s < road.s[road.s.length - 1] - 60; s += every) {
+    if (RANK[road.cls] < RANK.sh) continue;
+    const len = road.s[road.s.length - 1];
+    for (let s = 300; s < len - 200; s += every) {
       const i = Math.round(s / STEP);
-      if (w.nodes.some((n) => Math.hypot(road.pts[i].x - n.x, road.pts[i].z - n.z) < n.r + 60)) continue;
+      if (road.deck[i]) continue;
       for (const dir of [1, -1]) {
-        const d = destOf(road, i, dir);
-        if (!d.length) continue;
         const k = Math.min(road.pts.length - 1, Math.max(0, i + dir));
         const travel = headingOf(road.pts[i], road.pts[k]);
+        const d = destinations(road.pts[i].x, road.pts[i].z, travel);
+        if (!d.length) continue;
         const l = left(travel);
         const off = road.prof.half + VERGE + 0.8;
         const p = road.pts[i];
@@ -334,22 +388,26 @@ function makeProps(w: World): Props {
   }
 
   // --- map edges: a barrier across the road and a sign
+  const edgePlace = new Map(Object.entries(w.alias).map(([pid, nid]) => [nid, placeById.get(pid)]));
   for (const n of w.nodes) {
     if (n.kind !== 'edge') continue;
     const road = roadById.get(n.arms[0].road)!;
-    const i = n.arms[0].i, j = i === 0 ? 1 : i - 1;
+    const i = n.arms[0].i, j = i === 0 ? Math.min(3, road.pts.length - 1) : Math.max(0, i - 3);
     const back = headingOf(road.pts[i], road.pts[j]); // pointing back into the map
     const out = back + Math.PI;
-    const p = road.pts[i];
-    boxes.push({ k: 'barrier', x: r1(p.x), y: r2(n.y + 0.6), z: r1(p.z), hx: 0.3, hy: 0.6, hz: road.prof.half + 2, rot: r2(out), solid: 1 });
     const f = { x: Math.cos(back), z: -Math.sin(back) };
-    const place = w.places.find((pl) => pl.id === (i === 0 ? road.from : road.to));
-    signs.push({ k: 'edge', x: r1(p.x + f.x * 12), y: r2(n.y), z: r1(p.z + f.z * 12), h: r2(out), cls: road.cls, ref: road.ref, rows: place ? [{ n: place.names, km: place.beyondKm }] : [] });
+    const p = { x: road.pts[i].x + f.x * 4, z: road.pts[i].z + f.z * 4 };
+    boxes.push({ k: 'barrier', x: r1(p.x), y: r2(n.y + 0.6), z: r1(p.z), hx: 0.3, hy: 0.6, hz: road.prof.half + 2, rot: r2(out), solid: 1 });
+    const pl = edgePlace.get(n.id);
+    signs.push({ k: 'edge', x: r1(p.x + f.x * 12), y: r2(n.y), z: r1(p.z + f.z * 12), h: r2(out), cls: road.cls, ref: road.ref, rows: pl?.beyondKm ? [{ n: pl.names, km: pl.beyondKm }] : [] });
   }
 
   // --- bridge parapets
+  // (only over the water and its banks, and never across a junction)
+  const parapetAt = (road: Road, i: number) => w.waterDist(road.pts[i].x, road.pts[i].z) < road.prof.half + 6 && nodeClear(road.pts[i].x, road.pts[i].z, 5);
   for (const road of w.roads) for (const br of road.bridges) {
     for (let i = br.i0; i < br.i1; i++) {
+      if (!parapetAt(road, i) || !parapetAt(road, i + 1)) continue;
       const a = road.pts[i], c = road.pts[i + 1];
       const h = headingOf(a, c), l = left(h);
       const mx = (a.x + c.x) / 2, mz = (a.z + c.z) / 2, my = (road.y[i] + road.y[i + 1]) / 2;
@@ -361,8 +419,8 @@ function makeProps(w: World): Props {
     }
   }
 
-  // --- toll plaza on NH48: canopy, islands with booths (traffic lanes stay open)
-  {
+  // --- toll plaza on NH 48: canopy, islands with booths (traffic lanes stay open)
+  if (w.toll) {
     const road = roadById.get(w.toll.road)!;
     const i = w.toll.i;
     const h = headingOf(road.pts[i], road.pts[i + 1]), l = left(h);
@@ -379,29 +437,25 @@ function makeProps(w: World): Props {
     const f = { x: Math.cos(h), z: -Math.sin(h) };
     for (const dir of [1, -1]) {
       const sx = p.x - f.x * 70 * dir + l.x * (prof.half + 3) * dir, sz = p.z - f.z * 70 * dir + l.z * (prof.half + 3) * dir;
-      signs.push({ k: 'toll', x: r1(sx), y: r2(w.terrain(sx, sz)), z: r1(sz), h: r2(dir > 0 ? h : h + Math.PI), cls: 'nh', ref: 'NH 48', rows: [{ n: w.toll.names }] });
+      signs.push({ k: 'toll', x: r1(sx), y: r2(w.terrain(sx, sz)), z: r1(sz), h: r2(dir > 0 ? h : h + Math.PI), cls: 'nh', ref: road.ref, rows: [{ n: w.toll.names }] });
     }
   }
 
   // --- Hazira port: container stacks behind the quay, ship-to-shore cranes on it
-  {
+  if (w.port) {
     const P = w.port;
     const rng2 = new Rng(77);
-    const hz = placeById.get('hazira')!;
-    const toLocal = (x: number, z: number) => { const dx = x - P.x, dz = z - P.z; return { u: dx * P.ax + dz * P.az, v: -dx * P.az + dz * P.ax }; };
     const toWorld = (u: number, v: number) => ({ x: P.x + u * P.ax - v * P.az, z: P.z + u * P.az + v * P.ax });
-    const quayV = Math.sign(toLocal(hz.x, hz.z).v) * -P.halfDepth; // quay edge is opposite the road
-    const inV = -Math.sign(quayV);
-    const roadU = toLocal(hz.x, hz.z).u;
+    const quayV = -P.halfDepth, inV = 1;
     const rot = Math.atan2(-P.az, P.ax); // heading of +u
     boxes.push({ k: 'pad', x: r2(P.x), y: r2(P.y - 0.5), z: r2(P.z), hx: P.halfLen, hy: 0.5, hz: r2(P.halfDepth), rot: r2(rot), solid: 1 });
-    for (let bu = -P.halfLen + 20; bu < P.halfLen - 30; bu += 64) {
-      if (Math.abs(bu + 26 - roadU) < 44) continue;
-      for (let bv = 0; bv < 3; bv++) {
-        const v0 = quayV + inV * (60 + bv * 32);
-        if (Math.abs(v0) > P.halfDepth - 12) continue;
+    for (let bu = -P.halfLen + 20; bu < P.halfLen - 60; bu += 64) {
+      if (Math.abs(bu + 26) < 40) continue; // a gate road through the middle
+      for (let bv = 0; bv < 2; bv++) {
+        const v0 = quayV + inV * (40 + bv * 30);
         for (let row = 0; row < 8; row++) for (let col = 0; col < 4; col++) {
           const u = bu + col * 13, v = v0 + inV * row * 2.6;
+          if (Math.abs(v) > P.halfDepth - 6) continue;
           const n = rng2.int(1, 4);
           const c = toWorld(u + 6.1, v);
           for (let k = 0; k < n; k++) boxes.push({ k: 'container', x: r2(c.x), y: r2(P.y + 1.3 + k * 2.6), z: r2(c.z), hx: 6.1, hy: 1.29, hz: 1.21, rot: r2(rot), c: rng2.int(0, 7), solid: 0 });
@@ -410,9 +464,8 @@ function makeProps(w: World): Props {
         }
       }
     }
-    for (const cu of [-140, -40, 60, 160]) {
-      const legs = [[-9, 0], [9, 0], [-9, 16], [9, 16]];
-      for (const [du, dv] of legs) {
+    for (const cu of [-120, -20, 80]) {
+      for (const [du, dv] of [[-9, 0], [9, 0], [-9, 16], [9, 16]]) {
         const c = toWorld(cu + du, quayV + inV * (4 + dv));
         boxes.push({ k: 'crane', x: r2(c.x), y: r2(P.y + 20), z: r2(c.z), hx: 0.7, hy: 20, hz: 0.7, rot: r2(rot), c: 0, solid: 1 });
       }
@@ -425,59 +478,56 @@ function makeProps(w: World): Props {
     }
   }
 
-  // --- Dandi: a salt-march memorial (an original design) at the end of the Dandi road
+  // --- Dandi: a salt-march memorial (an original design) near the beach
   {
-    const road = roadById.get('dandi-road')!;
-    const n = road.pts.length - 1;
-    const h = headingOf(road.pts[n - 3], road.pts[n]);
-    const at = { x: road.pts[n].x + Math.cos(h) * 40, z: road.pts[n].z - Math.sin(h) * 40 };
-    const y = w.terrain(at.x, at.z);
-    boxes.push({ k: 'plinth', x: r1(at.x), y: r2(y + 0.6), z: r1(at.z), hx: 7, hy: 0.6, hz: 7, rot: r2(h), solid: 1 });
-    boxes.push({ k: 'plinth', x: r1(at.x), y: r2(y + 1.6), z: r1(at.z), hx: 4, hy: 0.4, hz: 4, rot: r2(h), solid: 1 });
-    boxes.push({ k: 'pillar', x: r1(at.x), y: r2(y + 2 + 9), z: r1(at.z), hx: 1.1, hy: 9, hz: 1.1, rot: r2(h), solid: 1 });
-    boxes.push({ k: 'crystal', x: r1(at.x), y: r2(y + 2 + 18 + 2.2), z: r1(at.z), hx: 2.2, hy: 2.2, hz: 2.2, rot: r2(h), solid: 0 });
+    const d = placeById.get('dandi')!;
+    let at: P2 | null = null;
+    for (let r = 0; r < 600 && !at; r += 15) for (let k = 0; k < 12 && !at; k++) {
+      const a = (k / 12) * Math.PI * 2;
+      const x = d.x + Math.cos(a) * r, z = d.z + Math.sin(a) * r;
+      if (siteClear(x, z, 8, 8, 0, VERGE + 3)) at = { x, z };
+    }
+    if (at) {
+      rectCells(at.x, at.z, 8, 8, 0, (k) => { occ.add(k); });
+      const y = w.terrain(at.x, at.z);
+      boxes.push({ k: 'plinth', x: r1(at.x), y: r2(y + 0.6), z: r1(at.z), hx: 7, hy: 0.6, hz: 7, rot: 0, solid: 1 });
+      boxes.push({ k: 'plinth', x: r1(at.x), y: r2(y + 1.6), z: r1(at.z), hx: 4, hy: 0.4, hz: 4, rot: 0, solid: 1 });
+      boxes.push({ k: 'pillar', x: r1(at.x), y: r2(y + 2 + 9), z: r1(at.z), hx: 1.1, hy: 9, hz: 1.1, rot: 0, solid: 1 });
+      boxes.push({ k: 'crystal', x: r1(at.x), y: r2(y + 2 + 18 + 2.2), z: r1(at.z), hx: 2.2, hy: 2.2, hz: 2.2, rot: 0, solid: 0 });
+    }
   }
 
-  return { buildings, trees, signs, boxes };
+  return { buildings, fill, trees, signs, boxes };
 }
 
 // ---------------------------------------------------------------- tiles
 
-// Node's Buffer when there is one (the build), else atob/btoa (the browser)
-const NodeBuffer = (globalThis as { Buffer?: { from(a: unknown, b?: unknown, c?: unknown): { toString(e: string): string } & ArrayLike<number> } }).Buffer;
-
-const b64 = (bytes: Uint8Array) => {
-  if (NodeBuffer) return NodeBuffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
-  let s = '';
-  for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
-  return btoa(s);
-};
-
-/** Decode a base64 string to bytes (browser and Node). */
-export function unb64(s: string): Uint8Array {
-  if (NodeBuffer) return new Uint8Array(NodeBuffer.from(s, 'base64'));
-  const bin = atob(s);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
-
-/** A tile's heights as metres. */
-export function tileHeights(t: TileData): Float32Array {
-  const b = unb64(t.h);
-  const i16 = new Int16Array(b.buffer, b.byteOffset, b.byteLength / 2);
-  const out = new Float32Array(i16.length);
-  for (let i = 0; i < i16.length; i++) out[i] = i16[i] / 100;
-  return out;
-}
-
-export const tileKey = (tx: number, tz: number) => `${tx},${tz}`;
 const inTile = (x: number, z: number, tx: number, tz: number) => Math.floor(x / WORLD.tile) === tx && Math.floor(z / WORLD.tile) === tz;
+
+/** Props bucketed by tile (built once). */
+let byTile: Map<string, { buildings: number[][]; fill: number[][]; trees: number[][]; signs: Sign[]; boxes: Box[] }> | null = null;
+function tileProps(tx: number, tz: number) {
+  if (!byTile) {
+    byTile = new Map();
+    const pr = getProps();
+    const get = (x: number, z: number) => {
+      const k = `${Math.floor(x / WORLD.tile)},${Math.floor(z / WORLD.tile)}`;
+      let t = byTile!.get(k);
+      if (!t) byTile!.set(k, (t = { buildings: [], fill: [], trees: [], signs: [], boxes: [] }));
+      return t;
+    };
+    for (const b of pr.buildings) get(b[0], b[1]).buildings.push(b);
+    for (const b of pr.fill) get(b[0], b[1]).fill.push(b);
+    for (const t of pr.trees) get(t[0], t[2]).trees.push(t);
+    for (const s of pr.signs) get(s.x, s.z).signs.push(s);
+    for (const b of pr.boxes) get(b.x, b.z).boxes.push(b);
+  }
+  return byTile.get(`${tx},${tz}`) ?? { buildings: [], fill: [], trees: [], signs: [], boxes: [] };
+}
 
 /** Make one map tile. */
 export function makeTile(tx: number, tz: number): TileData {
   const w = getWorld();
-  const pr = getProps();
   const size = WORLD.tile, cells = WORLD.cells, step = size / cells;
   const x0 = tx * size, z0 = tz * size;
   const n = cells + 1;
@@ -490,7 +540,20 @@ export function makeTile(tx: number, tz: number): TileData {
   }
 
   const roads: RoadPiece[] = [];
+  const near = (pt: P2, extra: number) => {
+    let hit = false;
+    w.nodesNear(pt.x, pt.z, 40, (nd, d) => { if (nd.r > 0 && d < nd.r + extra) hit = true; });
+    return hit;
+  };
   for (const road of w.roads) {
+    // quick reject: no sample of the road near this tile
+    let any = false;
+    for (let i = 0; i < road.pts.length && !any; i += 8) {
+      const p = road.pts[i];
+      any = p.x > x0 - 40 && p.x < x0 + size + 40 && p.z > z0 - 40 && p.z < z0 + size + 40;
+    }
+    const last = road.pts[road.pts.length - 1];
+    if (!any && !(last.x > x0 - 40 && last.x < x0 + size + 40 && last.z > z0 - 40 && last.z < z0 + size + 40)) continue;
     let start = -1;
     const flush = (end: number) => {
       if (start < 0) return;
@@ -501,8 +564,7 @@ export function makeTile(tx: number, tz: number): TileData {
       const plain: [number, number][] = [];
       let a = -1;
       for (let i = i0; i <= i1; i++) {
-        const pt = road.pts[i];
-        const off = w.nodes.some((nd) => nd.r > 0 && Math.hypot(pt.x - nd.x, pt.z - nd.z) < nd.r + 1) || (road.id === 'depot-lane');
+        const off = road.id === 'depot-lane' || near(road.pts[i], 1);
         if (off && a < 0) a = i - i0;
         if ((!off || i === i1) && a >= 0) { plain.push([a, off ? i - i0 : i - i0 - 1]); a = -1; }
       }
@@ -516,29 +578,47 @@ export function makeTile(tx: number, tz: number): TileData {
     }
     flush(road.pts.length - 2);
   }
-  const discs = w.nodes.filter((nd) => nd.r > 0 && inTile(nd.x, nd.z, tx, tz)).map((nd) => ({ x: r2(nd.x), y: r2(nd.y), z: r2(nd.z), r: nd.r }));
-  const buildings = pr.buildings.filter((b) => inTile(b[0], b[1], tx, tz)).flat();
-  const trees = pr.trees.filter((t) => inTile(t[0], t[2], tx, tz)).flat();
-  const signs = pr.signs.filter((s) => inTile(s.x, s.z, tx, tz));
-  const boxes = pr.boxes.filter((b) => inTile(b.x, b.z, tx, tz));
+  const discs: Disc[] = [];
+  w.nodesNear(x0 + size / 2, z0 + size / 2, size, (nd) => { if (nd.r > 0 && inTile(nd.x, nd.z, tx, tz)) discs.push({ x: r2(nd.x), y: r2(nd.y), z: r2(nd.z), r: nd.r }); });
+  // railway pieces whose points fall in the tile (one point of overlap each side)
+  const rail: number[][] = [];
+  for (const line of w.rail) {
+    let cur: number[] = [];
+    for (let i = 0; i < line.length; i++) {
+      const inside = inTile(line[i].x, line[i].z, tx, tz);
+      const prevIn = i > 0 && inTile(line[i - 1].x, line[i - 1].z, tx, tz);
+      const nextIn = i < line.length - 1 && inTile(line[i + 1].x, line[i + 1].z, tx, tz);
+      if (inside || prevIn || nextIn) cur.push(r1(line[i].x), r2(w.terrain(line[i].x, line[i].z)), r1(line[i].z));
+      else if (cur.length) { if (cur.length >= 6) rail.push(cur); cur = []; }
+    }
+    if (cur.length >= 6) rail.push(cur);
+  }
+  const pr = tileProps(tx, tz);
   return {
     v: TILE_VERSION, tx, tz, x0, z0, size, cells,
-    h: b64(new Uint8Array(h.buffer)), g: b64(g), roads, discs, buildings, trees, signs, boxes,
+    h: b64(new Uint8Array(h.buffer)), g: b64(g), roads, discs,
+    buildings: pr.buildings.flat(), fill: pr.fill.flat(), trees: pr.trees.flat(), rail, signs: pr.signs, boxes: pr.boxes,
   };
 }
 
-/** The map's table of contents: tile list, places, roads, rivers and coast for the map screen. */
+/** The map's table of contents: tile list, places, roads, water and nodes for the map screen and routes. */
 export function makeIndex(): WorldIndex {
   const w = getWorld();
   const every = (pts: P2[], k: number) => pts.filter((_, i) => i % k === 0 || i === pts.length - 1).flatMap((p) => [r1(p.x), r1(p.z)]);
+  const ring = (pts: P2[]) => pts.flatMap((p) => [Math.round(p.x), Math.round(p.z)]);
   return {
     v: TILE_VERSION, tile: WORLD.tile, scale: WORLD.scale, water: WORLD.water, tiles: w.tiles, bounds: w.bounds,
-    places: w.places.filter((p) => !p.id.startsWith('nh48')).map((p) => ({ id: p.id, n: p.names, kind: p.kind, x: r1(p.x), z: r1(p.z), r: p.radius })),
-    roads: w.roads.map((r) => ({ id: r.id, cls: r.cls, ref: r.ref, n: r.names, half: r.prof.half, p: every(r.pts, 2), from: r.from, to: r.to })),
-    rivers: w.rivers.map((r) => ({ id: r.id, n: r.names, w: r.w, p: every(r.pts, 3) })),
-    coast: w.coast.flatMap((p) => [r1(p.x), r1(p.z)]),
+    places: w.places.map((p) => ({ id: p.id, n: p.names, kind: p.kind, x: r1(p.x), z: r1(p.z), r: p.radius })),
+    roads: w.roads.map((r) => ({ id: r.id, cls: r.cls, ref: r.ref, n: r.names, half: r.prof.half, p: every(r.pts, r.cls === 'lane' ? 4 : 2), from: r.from, to: r.to })),
+    sea: w.sea.map(ring), lakes: w.water.map(ring), rail: w.rail.map((l) => every(l, 4)),
     nodes: w.nodes.map((n) => ({ id: n.id, x: r1(n.x), z: r1(n.z), kind: n.kind })),
+    alias: w.alias,
   };
 }
 
-export { GROUND, PLACES };
+/** For checks: a building's footprint corner points. */
+export function footprint(b: number[]): P2[] {
+  const [x, z, , bw, bd, , rot] = b;
+  const c = Math.cos(rot), s = Math.sin(rot);
+  return [[1, 1], [1, -1], [-1, 1], [-1, -1]].map(([u, v]) => ({ x: x + (u * bw) / 2 * c + (v * bd) / 2 * s, z: z - (u * bw) / 2 * s + (v * bd) / 2 * c }));
+}

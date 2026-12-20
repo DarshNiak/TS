@@ -143,6 +143,8 @@ export function sideOf(pts: P2[], n: Nearest, x: number, z: number): number {
 export class SegmentGrid<T> {
   private cells = new Map<number, number[]>();
   private segs: { ax: number; az: number; bx: number; bz: number; data: T; i: number }[] = [];
+  private stamp = new Uint32Array(0);
+  private query = 0;
   constructor(readonly cell: number) {}
   private key(cx: number, cz: number) { return (cx + 4096) * 8192 + (cz + 4096); }
   add(ax: number, az: number, bx: number, bz: number, data: T, i: number): void {
@@ -163,13 +165,18 @@ export class SegmentGrid<T> {
     const c = this.cell;
     const x0 = Math.floor((x - r) / c), x1 = Math.floor((x + r) / c);
     const z0 = Math.floor((z - r) / c), z1 = Math.floor((z + r) / c);
-    const seen = new Set<number>();
+    // a segment spanning several cells is visited once: stamp it with this query's number
+    if (this.stamp.length < this.segs.length) { const s = new Uint32Array(this.segs.length * 2); s.set(this.stamp); this.stamp = s; }
+    const q = ++this.query;
+    const single = x0 === x1 && z0 === z1;
     for (let cx = x0; cx <= x1; cx++) for (let cz = z0; cz <= z1; cz++) {
       const l = this.cells.get(this.key(cx, cz));
       if (!l) continue;
       for (const id of l) {
-        if (seen.has(id)) continue;
-        seen.add(id);
+        if (!single) {
+          if (this.stamp[id] === q) continue;
+          this.stamp[id] = q;
+        }
         const s = this.segs[id];
         const dx = s.bx - s.ax, dz = s.bz - s.az;
         const L2 = dx * dx + dz * dz || 1;

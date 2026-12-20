@@ -11,7 +11,7 @@ beforeAll(() => initPhysics());
 const DT = 1 / 60;
 
 describe('Navsari world', () => {
-  it('drives from the Navsari depot to Surat at 80 km/h on streamed tiles', () => {
+  it('drives from the Navsari depot through town and up NH 48 to Palsana on streamed tiles', () => {
     const index = makeIndex();
     const s = new Session(SARATHI, DT, 0, true);
     const stream = new WorldStream(index, { tile: makeTile }, s.world);
@@ -20,12 +20,14 @@ describe('Navsari world', () => {
     const t0 = s.truck.pose();
     // out of the yard: round to the gate, then the depot lane to the Gandevi road, north through Navsari
     const lead = [{ x: t0.x, z: t0.z }, { x: t0.x + 20, z: t0.z }, { x: -8, z: 30 }, { x: -2, z: 60 }];
-    const route = graph.route('depot', 'surat', lead)!;
-    expect(route.legs.map((l) => l.road).filter((r, i, a) => r !== a[i - 1])).toEqual(['depot-lane', 'gandevi-road', 'navsari-surat']);
+    const route = graph.route('depot', 'palsana', lead)!;
+    expect(route.legs[0].road).toBe('depot-lane');
+    const cls = new Map(index.roads.map((r) => [r.id, r.cls]));
+    expect(route.legs.some((l) => cls.get(l.road) === 'nh')).toBe(true);
     const ap = new Autopilot(route.pts);
     s.step({ steer: 0, steerAnalog: true, accel: 0, brake: 0, clutch: 0 }, [{ k: 'parking' }]);
     let top = 0, fastFor = 0, minY = Infinity, ticks = 0, maxPitchRate = 0;
-    while (!ap.done && ticks < 60 * 400) {
+    while (!ap.done && ticks < 60 * 700) {
       const p = s.truck.pose();
       stream.update(p.x, p.z);
       s.step(ap.drive(s.truck), []);
@@ -34,13 +36,15 @@ describe('Navsari world', () => {
       top = Math.max(top, v);
       if (v > 76) fastFor += DT;
       const av = s.truck.body.angvel();
-      maxPitchRate = Math.max(maxPitchRate, Math.hypot(av.x, av.z));
+      // pitch: turning about the truck's right axis (seams and steps show up here)
+      const hh = s.truck.heading(), pitch = Math.abs(av.x * Math.sin(hh) + av.z * Math.cos(hh));
+      maxPitchRate = Math.max(maxPitchRate, pitch);
       minY = Math.min(minY, p.y);
     }
     const end = s.truck.pose();
-    const surat = index.nodes.find((n) => n.id === 'surat')!;
+    const goal = index.nodes.find((n) => n.id === index.alias.palsana)!;
     expect(ap.done).toBe(true);
-    expect(Math.hypot(end.x - surat.x, end.z - surat.z)).toBeLessThan(25);
+    expect(Math.hypot(end.x - goal.x, end.z - goal.z)).toBeLessThan(25);
     expect(top).toBeGreaterThan(78);
     expect(fastFor).toBeGreaterThan(40); // most of the open road at the limiter
     expect(ap.maxOff).toBeLessThan(4);
@@ -48,5 +52,5 @@ describe('Navsari world', () => {
     expect(minY).toBeGreaterThan(-1);
     expect(maxPitchRate).toBeLessThan(1.2); // no jolts from seams or steps
     expect(s.damage.truck).toBe(0);
-  }, 240000);
+  }, 480000);
 });

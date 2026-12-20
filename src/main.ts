@@ -164,7 +164,7 @@ async function boot(): Promise<void> {
   buildYard(scene);
   // ?spawn=surat: start somewhere else on the map
   const spawn = params.get('spawn');
-  const spawnNode = spawn && index ? index.nodes.find((n) => n.id === spawn) : null;
+  const spawnNode = spawn && index ? index.nodes.find((n) => n.id === (index!.alias?.[spawn] ?? spawn)) : null;
   const markers = buildMarkers(scene);
   const jobPanel = new JobPanel(host, () => !!touchUi);
   const rig = new CameraRig(renderer.domElement, host.clientWidth / host.clientHeight);
@@ -204,7 +204,10 @@ async function boot(): Promise<void> {
   if (spawnNode && index) {
     // face along a road leaving the node, on its left lane
     let h = 0, x = spawnNode.x, z = spawnNode.z;
-    for (const r of index.roads) {
+    // the biggest road leaving the node
+    const rank = { nh: 4, major: 3, sh: 2, town: 1, lane: 0 } as const;
+    const arms = index.roads.filter((r) => (r.from === spawnNode.id || r.to === spawnNode.id) && r.p.length >= 10).sort((a, b) => rank[b.cls] - rank[a.cls]);
+    for (const r of arms) {
       const n = r.p.length;
       if (r.from === spawnNode.id) { h = Math.atan2(-(r.p[7] - r.p[1]), r.p[6] - r.p[0]); x = r.p[6]; z = r.p[7]; break; }
       if (r.to === spawnNode.id) { h = Math.atan2(-(r.p[n - 7] - r.p[n - 1]), r.p[n - 8] - r.p[n - 2]); x = r.p[n - 8]; z = r.p[n - 7]; break; }

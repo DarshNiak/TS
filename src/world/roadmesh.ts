@@ -3,7 +3,7 @@
 // renderer, plus paint markings for the renderer. India drives on the left; markings follow
 // IRC style (white dashes 3 m / 4.5 m, white edge lines, yellow next to a median).
 import { WORLD } from '../data/navsari';
-import { PROFILES, UNDER, VERGE } from './pipeline';
+import { PROFILES, UNDER, VERGE } from './profiles';
 import type { Disc, RoadPiece } from './tiles';
 
 export interface Mesh {
@@ -137,6 +137,13 @@ export function roadVisual(pieces: RoadPiece[], discs: Disc[]): RoadVisual {
         line(side * (m + 0.25), 0.15, v.yellow, false);
         line(side * (m + prof.laneW), 0.12, v.white, true);
         line(side * (m + 2 * prof.laneW + 0.1), 0.15, v.white, false);
+      }
+    } else if (piece.cls === 'major') {
+      // four lanes, undivided: a double centre line, dashed lane lines, solid edges
+      for (const side of [1, -1]) {
+        line(side * 0.15, 0.12, v.white, false);
+        line(side * prof.laneW, 0.12, v.white, true);
+        line(side * (2 * prof.laneW - 0.05), 0.15, v.white, false);
       }
     } else if (piece.cls === 'sh') {
       line(0, 0.12, v.white, true);

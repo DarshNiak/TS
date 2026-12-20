@@ -15,7 +15,7 @@ export class MapView {
     this.el = document.createElement('div');
     this.el.id = 'map';
     this.el.hidden = true;
-    this.el.innerHTML = '<div class="card"><h2>South Gujarat · દક્ષિણ ગુજરાત</h2><canvas></canvas><p>Tab or 🗺 to close · map scale 1:12, signs show real km</p></div>';
+    this.el.innerHTML = '<div class="card"><h2>South Gujarat · દક્ષિણ ગુજરાત</h2><canvas></canvas><p>Tab or 🗺 to close · map scale 1:4, signs show real km · map data © OpenStreetMap contributors, Overture Maps</p></div>';
     this.cv = this.el.querySelector('canvas')!;
     this.el.addEventListener('click', () => this.toggle());
     host.appendChild(this.el);
@@ -46,39 +46,48 @@ export class MapView {
     const P = (x: number, z: number): [number, number] => [(x - b.x0) * k, (z - b.z0) * k];
     g.fillStyle = '#cfdcb4';
     g.fillRect(0, 0, W, H);
-    // sea: west of the coast line
-    const co = this.index.coast;
-    g.beginPath();
-    g.moveTo(-10, -10);
-    for (let i = 0; i < co.length; i += 2) g.lineTo(...P(co[i], co[i + 1]));
-    g.lineTo(-10, H + 10);
-    g.closePath();
-    g.fillStyle = '#8fbfdc';
-    g.fill();
-    g.lineCap = 'round'; g.lineJoin = 'round';
-    for (const r of this.index.rivers) {
+    // sea and inland water: outlines with holes (islands)
+    const rings = (list: number[][]) => {
       g.beginPath();
-      for (let i = 0; i < r.p.length; i += 2) (i ? g.lineTo : g.moveTo).call(g, ...P(r.p[i], r.p[i + 1]));
-      g.strokeStyle = '#8fbfdc';
-      g.lineWidth = Math.max(2, r.w * k);
-      g.stroke();
-    }
+      for (const r of list) {
+        for (let i = 0; i < r.length; i += 2) (i ? g.lineTo : g.moveTo).call(g, ...P(r[i], r[i + 1]));
+        g.closePath();
+      }
+      g.fillStyle = '#8fbfdc';
+      g.fill('evenodd');
+    };
+    rings(this.index.sea);
+    rings(this.index.lakes);
+    g.lineCap = 'round'; g.lineJoin = 'round';
     for (const p of this.index.places) {
       if (p.r <= 0) continue;
       g.beginPath();
       g.arc(...P(p.x, p.z), p.r * k, 0, Math.PI * 2);
-      g.fillStyle = 'rgba(190, 150, 120, 0.5)';
+      g.fillStyle = 'rgba(190, 150, 120, 0.35)';
       g.fill();
     }
-    const roads = [...this.index.roads].sort((a, b2) => (a.cls === 'nh' ? 1 : 0) - (b2.cls === 'nh' ? 1 : 0));
-    for (const r of roads) {
+    // railways: dashed black and white
+    for (const r of this.index.rail) {
+      g.beginPath();
+      for (let i = 0; i < r.length; i += 2) (i ? g.lineTo : g.moveTo).call(g, ...P(r[i], r[i + 1]));
+      g.strokeStyle = '#555'; g.lineWidth = 2.6; g.setLineDash([]); g.stroke();
+      g.strokeStyle = '#fff'; g.lineWidth = 1.2; g.setLineDash([4, 4]); g.stroke();
+      g.setLineDash([]);
+    }
+    // roads: small ones first, a dark casing under a coloured fill
+    const order = { lane: 0, town: 1, sh: 2, major: 3, nh: 4 } as const;
+    const style = {
+      lane: { w: 0.8, c: '#ffffff' }, town: { w: 1.3, c: '#ffffff' }, sh: { w: 2.2, c: '#fff3c4' }, major: { w: 3, c: '#ffd27a' }, nh: { w: 4, c: '#f08a24' },
+    } as const;
+    const roads = [...this.index.roads].sort((a, b2) => order[a.cls] - order[b2.cls]);
+    const scale = Math.max(0.6, Math.min(1.4, k * 1500));
+    for (const pass of [0, 1]) for (const r of roads) {
+      const st = style[r.cls];
+      if (pass === 0 && st.w < 2) continue;
       g.beginPath();
       for (let i = 0; i < r.p.length; i += 2) (i ? g.lineTo : g.moveTo).call(g, ...P(r.p[i], r.p[i + 1]));
-      g.strokeStyle = '#555';
-      g.lineWidth = r.cls === 'nh' ? 7 : r.cls === 'sh' ? 4.5 : 3;
-      g.stroke();
-      g.strokeStyle = r.cls === 'nh' ? '#f08a24' : r.cls === 'sh' ? '#fff3c4' : '#ffffff';
-      g.lineWidth = r.cls === 'nh' ? 5 : r.cls === 'sh' ? 3 : 2;
+      g.strokeStyle = pass === 0 ? '#666' : st.c;
+      g.lineWidth = (pass === 0 ? st.w + 1.4 : st.w) * scale;
       g.stroke();
     }
     g.textAlign = 'center';

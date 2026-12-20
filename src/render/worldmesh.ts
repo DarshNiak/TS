@@ -8,7 +8,8 @@ import { WORLD } from '../data/navsari';
 import { hash1, noise2 } from '../world/geo';
 import { roadVisual, type Mesh } from '../world/roadmesh';
 import type { TileView } from '../world/stream';
-import { tileHeights, unb64, type Box, type Sign, type TileData } from '../world/tiles';
+import { tileHeights, unb64 } from '../world/codec';
+import type { Box, Sign, TileData } from '../world/tiles';
 import { noiseTexture } from './scene';
 import { signArt } from './signs';
 
@@ -21,9 +22,13 @@ const GROUND_COLOURS: [number, number, number][] = [
   [0.58, 0.52, 0.42], // town ground
   [0.6, 0.6, 0.58], // concrete
   [0.42, 0.36, 0.28], // river mud
+  [0.27, 0.4, 0.19], // orchard floor
+  [0.36, 0.54, 0.25], // park lawn
 ];
 
 const BUILDING_COLOURS = [0xf1e9d8, 0xe8d3b0, 0xd9e3e8, 0xf2d7c4, 0xc9d8b8, 0xe9c9a0, 0xf4f1ea, 0xd8c0d8, 0xb8d0e0, 0xe0b8a0].map((c) => new THREE.Color(c));
+const SHED_COLOURS = [0xb8bcc0, 0x8fa3b8, 0xc9c2b0, 0x9aa89a].map((c) => new THREE.Color(c));
+const TOWER_COLOURS = [0xdfe6ea, 0xc8d6e0, 0xeae2d4, 0xd4dcd8].map((c) => new THREE.Color(c));
 const CONTAINER_COLOURS = [0x8a2b2b, 0x1f4e8c, 0x1f7a73, 0xd8742a, 0x7d7d7d, 0x2f6b34, 0xe8e4da, 0xd8b028].map((c) => new THREE.Color(c));
 
 function geometry(m: Mesh, normals = true): THREE.BufferGeometry {
@@ -59,6 +64,21 @@ function medianTexture(): THREE.CanvasTexture {
   g.fillStyle = '#5f7a3c'; g.fillRect(0, 0, 64, 8);
   g.fillStyle = '#e8c23a'; g.fillRect(0, 0, 5, 8); g.fillRect(59, 0, 5, 8);
   const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+/** Ballast with concrete sleepers across it, every 0.6 m (u runs along the track in 2 m units). */
+function sleeperTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 64; c.height = 64;
+  const g = c.getContext('2d')!;
+  g.fillStyle = '#6f6a63'; g.fillRect(0, 0, 64, 64);
+  for (let i = 0; i < 400; i++) { g.fillStyle = `rgba(${Math.random() < 0.5 ? '40,38,36' : '150,145,138'},0.35)`; g.fillRect(Math.random() * 64, Math.random() * 64, 2, 2); }
+  g.fillStyle = '#a7a49c';
+  for (let k = 0; k < 3; k++) g.fillRect(k * 21.3 + 4, 12, 9, 40);
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = THREE.RepeatWrapping;
   t.colorSpace = THREE.SRGBColorSpace;
   return t;
 }
@@ -123,6 +143,8 @@ export class WorldView implements TileView {
       crystal: new THREE.MeshStandardMaterial({ color: 0xf8f8ff, roughness: 0.15, metalness: 0.2, flatShading: true }),
       signBack: new THREE.MeshStandardMaterial({ color: 0x8a8f94, roughness: 0.6 }),
       post: new THREE.MeshStandardMaterial({ color: 0x9aa0a6, roughness: 0.5, metalness: 0.4 }),
+      ballast: new THREE.MeshStandardMaterial({ map: sleeperTexture(), roughness: 1 }),
+      rail: new THREE.MeshStandardMaterial({ color: 0x8a8580, roughness: 0.35, metalness: 0.8 }),
     };
     this.water = new THREE.Mesh(
       new THREE.PlaneGeometry(9000, 9000).rotateX(-Math.PI / 2),
@@ -158,6 +180,7 @@ export class WorldView implements TileView {
     add(rv.yellow, this.mats.yellow);
     add(rv.concrete, this.mats.concrete, true);
     this.buildings(t, root);
+    this.railway(t, root);
     this.plantTrees(t, root);
     this.boxes(t.boxes, root);
     for (const s of t.signs) root.add(this.sign(s));
@@ -220,7 +243,7 @@ export class WorldView implements TileView {
   }
 
   private buildings(t: TileData, root: THREE.Group): void {
-    const b = t.buildings;
+    const b = t.fill?.length ? [...t.buildings, ...t.fill] : t.buildings;
     if (!b.length) return;
     const pos: number[] = [], uv: number[] = [], col: number[] = [], idxF: number[] = [], idxR: number[] = [];
     const tanks: THREE.Matrix4[] = [];
@@ -231,7 +254,8 @@ export class WorldView implements TileView {
     };
     for (let k = 0; k < b.length; k += 8) {
       const [x, z, y0, w, d, hh, rot, ci] = b.slice(k, k + 8);
-      const c = BUILDING_COLOURS[ci % BUILDING_COLOURS.length];
+      const style = ci >> 4;
+      const c = style === 2 ? SHED_COLOURS[(ci & 15) % SHED_COLOURS.length] : style === 3 ? TOWER_COLOURS[(ci & 15) % TOWER_COLOURS.length] : BUILDING_COLOURS[(ci & 15) % BUILDING_COLOURS.length];
       const cs = Math.cos(rot), sn = Math.sin(rot);
       // corners: local (u along +x, v along +z) → world (x + u cos + v sin, z − u sin + v cos)
       const P = (u: number, v: number, y: number) => [x + u * cs + v * sn, y, z - u * sn + v * cs];
@@ -244,7 +268,7 @@ export class WorldView implements TileView {
         quad([P(u0, v0, base), P(u1, v1, base), P(u1, v1, y1), P(u0, v0, y1)], [[0, 0], [bays, 0], [bays, floors], [0, floors]], c, idxF);
       }
       quad([P(-hw, hd, y1), P(hw, hd, y1), P(hw, -hd, y1), P(-hw, -hd, y1)], [[0, 0], [1, 0], [1, 1], [0, 1]], c, idxR, 0.72);
-      if (hash1(k + 11) < 0.65) {
+      if (style !== 2 && hash1(k + 11) < 0.65) {
         const m = new THREE.Matrix4().makeTranslation(...(P(hw * 0.5, -hd * 0.4, y1) as [number, number, number]));
         tanks.push(m);
       }
@@ -296,6 +320,37 @@ export class WorldView implements TileView {
     make(T.palmCrown, this.mats.palm, kinds[1], false);
     make(T.orchardTrunk, this.mats.trunk, kinds[2], false);
     make(T.orchardCrown, this.mats.leaves, kinds[2], true);
+  }
+
+  /** Railway: a ballast bed with sleepers' colour and two steel rails (1676 mm broad gauge). */
+  private railway(t: TileData, root: THREE.Group): void {
+    if (!t.rail?.length) return;
+    const bed: Mesh = { positions: [], uvs: [], indices: [] }, rails: Mesh = { positions: [], uvs: [], indices: [] };
+    const ribbon = (p: number[], cols: [number, number][], out: Mesh) => {
+      const n = p.length / 3, base = out.positions.length / 3, w = cols.length;
+      let s = 0;
+      for (let k = 0; k < n; k++) {
+        const a = Math.max(0, k - 1), b = Math.min(n - 1, k + 1);
+        const dx = p[b * 3] - p[a * 3], dz = p[b * 3 + 2] - p[a * 3 + 2], L = Math.hypot(dx, dz) || 1;
+        const lx = dz / L, lz = -dx / L;
+        if (k) s += Math.hypot(p[k * 3] - p[k * 3 - 3], p[k * 3 + 2] - p[k * 3 - 1]);
+        for (let j = 0; j < w; j++) {
+          const [off, dy] = cols[j];
+          out.positions.push(p[k * 3] + lx * off, p[k * 3 + 1] + dy, p[k * 3 + 2] + lz * off);
+          out.uvs.push(s / 2, j / (w - 1));
+        }
+        if (k < n - 1) for (let j = 0; j < w - 1; j++) { const i0 = base + k * w + j; out.indices.push(i0, i0 + 1, i0 + w, i0 + 1, i0 + w + 1, i0 + w); }
+      }
+    };
+    for (const p of t.rail) {
+      ribbon(p, [[2.6, 0.02], [1.7, 0.42], [-1.7, 0.42], [-2.6, 0.02]], bed);
+      for (const side of [0.84, -0.84]) ribbon(p, [[side + 0.05, 0.42], [side + 0.04, 0.58], [side - 0.04, 0.58], [side - 0.05, 0.42]], rails);
+    }
+    const mb = new THREE.Mesh(geometry(bed), this.mats.ballast);
+    mb.receiveShadow = true;
+    const mr = new THREE.Mesh(geometry(rails), this.mats.rail);
+    mr.castShadow = true;
+    root.add(mb, mr);
   }
 
   private boxes(boxes: Box[], root: THREE.Group): void {
