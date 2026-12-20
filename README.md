@@ -81,7 +81,9 @@ the bay wall or bollards, or jack-knifing, damages the truck (it loses power) an
 | M | Mute |
 | H | Show / hide the controls card |
 
-Phones and tablets (hold sideways): on-screen steering wheel (slide your thumb left or right),
+Phones and tablets (hold sideways): on-screen steering wheel, as in Rooftop Acres (grab the rim
+and turn it round; it springs back when let go; the **720°** button sets the turn from lock to lock:
+90°, 180°, 360° or 720°, saved on the device),
 GAS and BRAKE pedals, optional tilt steering (tap **TILT**, turn the phone like a wheel; a
 quick tap on the on-screen wheel sets straight ahead), buttons for parking brake, camera, map, gearbox, engine, reset, mute, help and
 full screen; + and − shift buttons appear in manual. Drag to look around, pinch to zoom. Phones

@@ -124,8 +124,8 @@ export class Input {
     this.tBrake = ramp(this.tBrake, t.brake, 3, 8);
     accel = Math.max(accel, this.tAccel);
     brake = Math.max(brake, this.tBrake);
-    // a thumb on glass is coarse: let the assist ease it and narrow it with speed, like keys
-    if (t.steering) { steer = t.steer; analog = false; }
+    // the on-screen wheel turns like a real one (90–720° lock to lock), so it steers directly
+    if (t.steering) { steer = t.steer; analog = true; }
     // tilt is a real analog wheel; a thumb on the on-screen wheel overrides it
     else if (t.tilt !== null && this.lastDevice !== 'wheel' && this.lastDevice !== 'gamepad') { steer = t.tilt; analog = true; }
     if (t.steering || t.accel || t.brake) this.lastDevice = 'touch';

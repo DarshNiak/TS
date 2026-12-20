@@ -66,12 +66,11 @@ body.touch #app { touch-action: none; }
   position: absolute; left: max(16px, env(safe-area-inset-left)); bottom: max(16px, env(safe-area-inset-bottom));
   width: 34vh; height: 34vh; max-width: 190px; max-height: 190px; min-width: 120px; min-height: 120px;
 }
-#touch .rim {
-  width: 100%; height: 100%; box-sizing: border-box; border-radius: 50%;
-  border: 14px solid rgba(20, 22, 26, 0.72); background: radial-gradient(circle, rgba(20, 22, 26, 0.72) 16%, rgba(255, 255, 255, 0.08) 17%);
-  position: relative;
-}
-#touch .rim i { position: absolute; left: 50%; top: -14px; width: 6px; height: 14px; margin-left: -3px; background: #e8742a; border-radius: 3px; }
+#touch .wheel { border-radius: 50%; cursor: grab; filter: drop-shadow(0 8px 12px rgba(0, 0, 0, 0.35)); }
+#touch .wheel svg { width: 100%; height: 100%; display: block; }
+#touch .wheel.held svg { filter: brightness(1.12); }
+#touch button[data-a='lock'] { font-size: 12px; }
+#touch .toast.info { background: rgba(20, 22, 26, 0.88); }
 #touch .pedals {
   position: absolute; right: max(16px, env(safe-area-inset-right)); bottom: max(16px, env(safe-area-inset-bottom));
   display: flex; align-items: flex-end; gap: 12px;

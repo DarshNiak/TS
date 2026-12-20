@@ -186,9 +186,13 @@ async function phone(browser) {
   await touch('touchStart', [{ ...gas, id: 1 }]);
   await page.waitForTimeout(6000);
   const straight = await page.evaluate(() => ({ ...window.__rte.truck }));
-  // second thumb on the wheel, slide left: steer left while still accelerating
-  await touch('touchStart', [{ ...gas, id: 1 }, { ...wheel, id: 2 }]);
-  for (let i = 1; i <= 5; i++) { await touch('touchMove', [{ ...gas, id: 1 }, { x: wheel.x - i * 14, y: wheel.y, id: 2 }]); await page.waitForTimeout(50); }
+  // second thumb on the wheel's rim, turned 150° anticlockwise: steer left while still accelerating
+  const lockText = await page.locator('#touch [data-a="lock"]').textContent();
+  if (lockText !== '720°') fail.push(`phone: wheel lock button reads ${lockText}, not 720°`);
+  const rimR = (await page.locator('#touch .wheel').boundingBox()).width * 0.4;
+  const rim = (deg) => ({ x: wheel.x + rimR * Math.cos(deg * Math.PI / 180), y: wheel.y + rimR * Math.sin(deg * Math.PI / 180), id: 2 });
+  await touch('touchStart', [{ ...gas, id: 1 }, rim(-90)]);
+  for (let i = 1; i <= 10; i++) { await touch('touchMove', [{ ...gas, id: 1 }, rim(-90 - i * 15)]); await page.waitForTimeout(40); }
   await page.waitForTimeout(3000);
   await page.screenshot({ path: path.join(out, 'phone-drive.png') });
   const turned = await page.evaluate(() => ({ ...window.__rte.truck }));

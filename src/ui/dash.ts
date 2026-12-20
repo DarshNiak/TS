@@ -34,9 +34,9 @@ export class Dash {
     this.help.innerHTML = `<h2>Controls</h2>
       <div class="touchhelp">
       <p>Hold <b>GAS</b> to drive and <b>BRAKE</b> to slow down. Keep holding BRAKE at a stop to reverse.</p>
-      <p>Slide your thumb left or right on the wheel to steer, or tap <b>TILT</b> and turn the phone like a steering wheel (tap the on-screen wheel to set straight ahead).</p>
+      <p>Grab the wheel's rim and turn it round to steer; it springs back when you let go. The <b>720°</b> button sets how far it turns from lock to lock (90° twitchy … 720° like a real truck). Or tap <b>TILT</b> and turn the phone like a steering wheel (tap the on-screen wheel to set straight ahead).</p>
       <p>The job: back under the trailer, tap 🔗 to couple, reverse it into the orange bay and tap <b>P</b> to deliver.</p>
-      <p>Buttons: 🔗 couple, 🎥 camera, 🗺 map, <b>A/M</b> gearbox (manual shows + and −), 🔑 engine, ↺ reset, ? this card.</p>
+      <p>Buttons: 🔗 couple, 🎥 camera, 🗺 map, <b>A/M</b> gearbox (manual shows + and −), <b>720°</b> wheel turn, 🔑 engine, ↺ reset, ? this card.</p>
       <p>Drag the view to look around; pinch to zoom.</p>
       <p>Tap <b>P</b> to release the parking brake and drive off.</p>
       </div>
