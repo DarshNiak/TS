@@ -35,7 +35,8 @@ export class Dash {
       <div class="touchhelp">
       <p>Hold <b>GAS</b> to drive and <b>BRAKE</b> to slow down. Keep holding BRAKE at a stop to reverse.</p>
       <p>Slide your thumb left or right on the wheel to steer, or tap <b>TILT</b> and turn the phone like a steering wheel (tap the on-screen wheel to set straight ahead).</p>
-      <p>Buttons: <b>P</b> parking brake, 🎥 camera, <b>A/M</b> gearbox (manual shows + and −), 🔑 engine, ↺ reset, ? this card.</p>
+      <p>The job: back under the trailer, tap 🔗 to couple, reverse it into the orange bay and tap <b>P</b> to deliver.</p>
+      <p>Buttons: 🔗 couple, 🎥 camera, <b>A/M</b> gearbox (manual shows + and −), 🔑 engine, ↺ reset, ? this card.</p>
       <p>Drag the view to look around; pinch to zoom.</p>
       <p>Tap <b>P</b> to release the parking brake and drive off.</p>
       </div>
@@ -44,20 +45,22 @@ export class Dash {
         <tr><td>W / ↑</td><td>Accelerate (in reverse: brake)</td></tr>
         <tr><td>S / ↓</td><td>Brake; hold at a stop for reverse</td></tr>
         <tr><td>A D / ← →</td><td>Steer</td></tr>
+        <tr><td>F / Enter</td><td>Couple / uncouple the trailer; next job</td></tr>
         <tr><td>Space</td><td>Parking brake</td></tr>
         <tr><td>T</td><td>Gearbox: auto → manual → manual + clutch</td></tr>
         <tr><td>E / Q</td><td>Shift up / down</td></tr>
         <tr><td>1–9, N, R</td><td>Select gear (manual)</td></tr>
         <tr><td>Shift</td><td>Clutch pedal</td></tr>
         <tr><td>I</td><td>Engine on / off</td></tr>
-        <tr><td>C</td><td>Camera: chase → cab → free</td></tr>
+        <tr><td>C</td><td>Camera: chase → cab → top-down → free</td></tr>
         <tr><td>Drag / scroll</td><td>Look around / zoom</td></tr>
         <tr><td>Home</td><td>Reset truck</td></tr>
         <tr><td>K</td><td>Set up a steering wheel</td></tr>
         <tr><td>M</td><td>Mute</td></tr>
         <tr><td>H</td><td>Show / hide this card</td></tr>
       </table>
-      <p>Gamepad: stick steers, RT/LT pedals, RB/LB shift, X parking brake, Y camera, B engine, Back gearbox.</p>
+      <p>Gamepad: stick steers, RT/LT pedals, RB/LB shift, A couple, X parking brake, Y camera, B engine, Back gearbox.</p>
+      <p>The job: back under the trailer at the pick-up, couple (F), and reverse it into the orange bay. Set the parking brake to deliver.</p>
       <p>Release the parking brake (Space) to drive off.</p>
       </div>`;
     host.appendChild(this.help);

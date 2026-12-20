@@ -32,6 +32,8 @@ export interface WheelView {
 
 const RHO = 1.2; // air density, kg/m³
 const G = 9.81;
+/** contact force below which a bump does no damage, N (about a heavy kerb strike) */
+export const IMPACT_THRESHOLD = 60000;
 
 export class Truck {
   readonly body: RAPIER.RigidBody;
@@ -40,6 +42,12 @@ export class Truck {
   /** wheel attachment points in body coordinates */
   private mounts: { x: number; y: number; z: number }[] = [];
   private steerNow = 0;
+  /** collision boxes (for damage events) */
+  readonly colliders: RAPIER.Collider[] = [];
+  /** mass being towed (coupled trailer and its load), kg: the engine has to move it too */
+  towedMass = 0;
+  /** engine power available, 0..1 (less when damaged) */
+  power = 1;
 
   constructor(private world: RAPIER.World, readonly spec: TruckSpec, spawn: { x: number; z: number; heading: number; groundY: number }, mode: TransmissionMode = 'auto') {
     const s = spec;
@@ -55,13 +63,19 @@ export class Truck {
     );
     const { length: L, height: H, width: W } = s.body;
     const m = s.mass;
-    world.createCollider(
-      RAPIER.ColliderDesc.cuboid(L / 2, H / 2, W / 2)
-        .setTranslation(0.3, H / 2 - 0.25, 0)
-        .setMassProperties(m, { x: 0, y: 0, z: 0 }, { x: (m * (H * H + W * W)) / 12, y: (m * (L * L + W * W)) / 12, z: (m * (L * L + H * H)) / 12 }, { x: 0, y: 0, z: 0, w: 1 })
-        .setFriction(0.6),
-      this.body,
-    );
+    // collision boxes; the first carries all the mass and inertia (centre of mass at the origin)
+    s.colliders.forEach((c, i) => {
+      const cx = (c.x0 + c.x1) / 2, cy = (c.h0 + c.h1) / 2 - s.comHeight;
+      const desc = RAPIER.ColliderDesc.cuboid((c.x1 - c.x0) / 2, (c.h1 - c.h0) / 2, c.width / 2)
+        .setTranslation(cx, cy, 0)
+        .setFriction(0.6)
+        .setActiveEvents(RAPIER.ActiveEvents.CONTACT_FORCE_EVENTS)
+        .setContactForceEventThreshold(IMPACT_THRESHOLD);
+      // (Rapier measures the centre of mass from the collider's own position: put it at the body origin)
+      if (i === 0) desc.setMassProperties(m, { x: -cx, y: -cy, z: 0 }, { x: (m * (H * H + W * W)) / 12, y: (m * (L * L + W * W)) / 12, z: (m * (L * L + H * H)) / 12 }, { x: 0, y: 0, z: 0, w: 1 });
+      else desc.setDensity(0);
+      this.colliders.push(world.createCollider(desc, this.body));
+    });
     this.vehicle = world.createVehicleController(this.body);
     const zt = s.track / 2;
     this.mounts = [
@@ -97,7 +111,7 @@ export class Truck {
   step(c: DriveControls, dt: number, events: DrivetrainEvent[] = []): DrivetrainEvent[] {
     const s = this.spec;
     const v = this.speed;
-    stepDrivetrain(this.dt, s, { throttle: c.throttle, clutch: c.clutch, wheelSpeed: v }, dt, events);
+    stepDrivetrain(this.dt, s, { throttle: c.throttle * this.power, clutch: c.clutch, wheelSpeed: v, mass: s.mass + this.towedMass }, dt, events);
 
     // drive: rear axle, split evenly
     const drive = this.dt.driveForce / 2;
@@ -145,7 +159,8 @@ export class Truck {
       this.body.addForce({ x: -k * lv.x, y: -k * lv.y, z: -k * lv.z }, true);
     }
 
-    this.vehicle.updateVehicle(dt);
+    // wheels only ride on fixed ground, never on another vehicle
+    this.vehicle.updateVehicle(dt, RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC);
     return events;
   }
 

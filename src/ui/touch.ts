@@ -13,6 +13,7 @@ const TILT_KEY = 'rte.tilt';
 
 const BUTTONS: { a: Action | 'fullscreen' | 'tilt'; label: string; title: string }[] = [
   { a: 'tilt', label: 'TILT', title: 'Tilt steering' },
+  { a: 'couple', label: '🔗', title: 'Couple / uncouple trailer' },
   { a: 'parking', label: 'P', title: 'Parking brake' },
   { a: 'camera', label: '🎥', title: 'Camera' },
   { a: 'mode', label: 'A/M', title: 'Gearbox mode' },

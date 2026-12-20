@@ -153,4 +153,28 @@ describe('manual gearbox with clutch pedal', () => {
     expect(s.gear).toBe(-1);
     expect(gearLabel(s)).toBe('R');
   });
+
+  it('automatic: braking to a stop with the accelerator still down does not stall', () => {
+    // forward in 2nd and in reverse, hard and gentle stops
+    for (const [gear, dir] of [[2, 1], [-1, -1]] as const) for (const decel of [7, 2.8]) {
+      const s = newDrivetrain(S, 'auto');
+      requestGear(s, S, gear, 1, []);
+      const events: DrivetrainEvent[] = [];
+      let v = 0;
+      // get moving at about 2.3 m/s with part throttle
+      for (let i = 0; i < 600 && Math.abs(v) < 2.3; i++) {
+        stepDrivetrain(s, S, { throttle: 0.35, clutch: 0, wheelSpeed: v }, DT, events);
+        v += (s.driveForce / S.mass) * DT;
+      }
+      expect(Math.abs(v)).toBeGreaterThan(2);
+      // then the brakes pull the wheels down while the accelerator stays a little pressed
+      while (Math.abs(v) > 0) {
+        stepDrivetrain(s, S, { throttle: 0.15, clutch: 0, wheelSpeed: v }, DT, events);
+        v = dir * Math.max(0, Math.abs(v) - decel * DT);
+      }
+      for (let i = 0; i < 60; i++) stepDrivetrain(s, S, { throttle: 0.15, clutch: 0, wheelSpeed: 0 }, DT, events);
+      expect(events, `gear ${gear}, ${decel} m/s²`).not.toContain('stall');
+      expect(s.running).toBe(true);
+    }
+  });
 });

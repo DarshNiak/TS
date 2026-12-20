@@ -41,6 +41,8 @@ export interface DrivetrainState {
   pendingGear: number;
   /** starter cranking time left, s */
   cranking: number;
+  /** gearbox input speed last step, rad/s (to tell how hard the wheels are slowing the engine) */
+  wdPrev: number;
   /** outputs of the last step */
   driveForce: number;
   /** share of available engine torque in use, 0..1 */
@@ -63,6 +65,7 @@ export function newDrivetrain(spec: TruckSpec, mode: TransmissionMode = 'auto'):
     shifting: 0,
     pendingGear: 0,
     cranking: 0,
+    wdPrev: 0,
     driveForce: 0,
     load: 0,
     limiting: false,
@@ -247,14 +250,19 @@ export function stepDrivetrain(s: DrivetrainState, spec: TruckSpec, input: Drive
     const cap = spec.clutchCapacity * peakTorque(spec) * s.engagement;
     const m = input.mass ?? spec.mass;
     const J = (E.inertia * ratio * ratio) / (spec.wheelRadius * spec.wheelRadius);
+    // what it takes to make the engine follow the wheels (when braking hard, a lot)
+    const follow = net - E.inertia * ((wd - s.wdPrev) / dt);
+    // an automatic clutch never lets the wheels drag the engine below idle
+    const autoClutch = s.mode === 'auto' || s.autoClutch;
+    if (s.locked && autoClutch && Math.abs(wd) < rpmToRad(E.idle * 0.8)) s.locked = false;
     if (s.locked) {
       const shared = (net * m) / (m + J);
-      if (Math.abs(shared) <= cap) {
+      if (Math.abs(shared) <= cap && Math.abs(follow) <= cap) {
         clutchTorque = shared;
         we = wd;
       } else {
         s.locked = false;
-        clutchTorque = Math.sign(shared) * cap;
+        clutchTorque = Math.sign(Math.abs(follow) > cap ? follow : shared) * cap;
         we += ((net - clutchTorque) / E.inertia) * dt;
       }
     } else {
@@ -273,6 +281,7 @@ export function stepDrivetrain(s: DrivetrainState, spec: TruckSpec, input: Drive
     s.locked = false;
     we += (net / E.inertia) * dt;
   }
+  s.wdPrev = wd;
   if (we < 0) we = 0;
   s.rpm = radToRpm(we);
 

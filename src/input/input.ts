@@ -5,7 +5,7 @@ import type { RawInput } from '../sim/assist';
 
 export type Action =
   | 'parking' | 'ignition' | 'mode' | 'shiftUp' | 'shiftDown' | 'neutral' | 'reverse'
-  | 'camera' | 'help' | 'reset' | 'mute' | 'setup'
+  | 'camera' | 'help' | 'reset' | 'mute' | 'setup' | 'couple'
   | `gear${number}`;
 
 /** Calibration of one axis: raw value when released / fully applied. */
@@ -49,7 +49,7 @@ const dead = (x: number, d = 0.08) => (Math.abs(x) < d ? 0 : (x - Math.sign(x) *
 const KEY_ACTIONS: Record<string, Action> = {
   Space: 'parking', KeyI: 'ignition', KeyT: 'mode', KeyE: 'shiftUp', KeyQ: 'shiftDown',
   KeyN: 'neutral', KeyR: 'reverse', KeyC: 'camera', KeyH: 'help', Home: 'reset', Backspace: 'reset',
-  KeyM: 'mute', KeyK: 'setup',
+  KeyM: 'mute', KeyK: 'setup', KeyF: 'couple', Enter: 'couple',
   Digit1: 'gear1', Digit2: 'gear2', Digit3: 'gear3', Digit4: 'gear4', Digit5: 'gear5',
   Digit6: 'gear6', Digit7: 'gear7', Digit8: 'gear8', Digit9: 'gear9',
 };
@@ -164,6 +164,7 @@ export class Input {
         if (edge(1)) this.actions.push('ignition');
         if (edge(8)) this.actions.push('mode');
         if (edge(9)) this.actions.push('help');
+        if (edge(0)) this.actions.push('couple'); // A
       }
       this.padPrev.set(p.index, pressed);
     }

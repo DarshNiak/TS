@@ -8,8 +8,15 @@ export interface TruckSpec {
   name: string;
   /** kerb mass with fuel and driver, kg */
   mass: number;
-  /** chassis box used for collisions and inertia: length, height, width (m) */
+  /** overall box used for the inertia: length, height, width (m) */
   body: { length: number; height: number; width: number };
+  /**
+   * Collision boxes in body x (forward from the centre of mass) and height above the ground.
+   * The chassis stays low behind the cab so the truck can back under a trailer.
+   */
+  colliders: { x0: number; x1: number; h0: number; h1: number; width: number }[];
+  /** fifth-wheel coupling: x from the centre of mass, plate height above the ground, m */
+  fifthWheel: { x: number; height: number };
   /** height of the centre of mass above the ground at rest, m */
   comHeight: number;
   /** axle positions along the truck from the centre of mass (+ forward), m */
@@ -69,6 +76,11 @@ export const SARATHI: TruckSpec = {
   name: 'RTE Sarathi 4x2',
   mass: 7400,
   body: { length: 6.2, height: 1.4, width: 2.45 },
+  colliders: [
+    { x0: -2.95, x1: 3.35, h0: 0.55, h1: 1.2, width: 2.45 }, // chassis, axles, bumper
+    { x0: 1.0, x1: 3.15, h0: 1.2, h1: 3.55, width: 2.45 }, // cab
+  ],
+  fifthWheel: { x: -1.55, height: 1.33 },
   comHeight: 1.15,
   frontAxle: 2.05,
   rearAxle: -1.75,

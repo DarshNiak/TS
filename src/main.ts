@@ -1,45 +1,58 @@
-// Boot: renderer, scene, Rapier world and the player's truck, the fixed-step sim loop,
-// cameras, audio, HUD and offline support.
+// Boot: renderer, scene, the driving session (Rapier world, truck, trailer, yard, job), the
+// fixed-step loop, cameras, audio, HUD and offline support.
 import * as THREE from 'three/webgpu';
 import { SIM_HZ } from './config';
-import { TRACK } from './data/track';
 import { SARATHI } from './data/trucks';
 import { initAudio, ctx, toggleMute, settings } from './audio/core';
 import { EngineVoice } from './audio/engine';
+import { coupleClunk, deliveredChime, impactThud, jackknifeBang, refuse, uncoupleClunk } from './audio/sfx';
 import { Input, type Action } from './input/input';
 import { CameraRig } from './render/cameras';
-import { chooseBackend, createRenderer, watchWebGPU } from './render/renderer';
 import { chooseQuality, isTouchDevice } from './render/quality';
+import { chooseBackend, createRenderer, watchWebGPU } from './render/renderer';
 import { buildScene } from './render/scene';
+import { buildTrailer, type TrailerModel } from './render/trailermodel';
 import { buildTruck } from './render/truckmodel';
-import { DriverAssist, type Command } from './sim/assist';
-import { gearLabel, type DrivetrainEvent } from './sim/drivetrain';
+import { buildMarkers, buildYard } from './render/yardmesh';
+import { gearLabel } from './sim/drivetrain';
 import { FixedStep } from './sim/fixed';
-import { createWorld, GROUND_Y, initPhysics } from './sim/physics';
-import { ovalPoint } from './sim/track';
-import { Truck } from './sim/truck';
+import { initPhysics } from './sim/physics';
+import { Session, type GameEvent, type SessionCommand } from './sim/session';
+import type { Pose } from './sim/truck';
 import { Dash } from './ui/dash';
 import { Hud } from './ui/hud';
+import { JobPanel } from './ui/jobpanel';
 import { TouchControls } from './ui/touch';
 import { WheelSetup } from './ui/wheelsetup';
 import './style.css';
 
 const DT = 1 / SIM_HZ;
 
-function spawnPoint() {
-  // inner (left) lane, a little before the start line
-  const p = ovalPoint(TRACK, -25, 0.5 * TRACK.laneWidth);
-  return { x: p.x, z: p.z, heading: p.heading, groundY: GROUND_Y };
-}
-
-function commandFor(a: Action): Command | null {
+function commandFor(a: Action, s: Session): SessionCommand | null {
   if (a === 'parking' || a === 'ignition' || a === 'mode') return { k: a };
+  if (a === 'couple') return s.job.stage === 'delivered' ? { k: 'nextJob' } : { k: 'couple' };
   if (a === 'shiftUp') return { k: 'shift', dir: 1 };
   if (a === 'shiftDown') return { k: 'shift', dir: -1 };
   if (a === 'neutral') return { k: 'gear', gear: 0 };
   if (a === 'reverse') return { k: 'gear', gear: -1 };
   if (a.startsWith('gear')) return { k: 'gear', gear: Number(a.slice(4)) };
   return null;
+}
+
+/** Previous and current physics pose of one body, for drawing between sim steps. */
+class Interp {
+  prev = { p: new THREE.Vector3(), q: new THREE.Quaternion() };
+  cur = { p: new THREE.Vector3(), q: new THREE.Quaternion() };
+  read(pose: Pose, snap = false): void {
+    if (!snap) { this.prev.p.copy(this.cur.p); this.prev.q.copy(this.cur.q); }
+    this.cur.p.set(pose.x, pose.y, pose.z);
+    this.cur.q.set(pose.qx, pose.qy, pose.qz, pose.qw);
+    if (snap) { this.prev.p.copy(this.cur.p); this.prev.q.copy(this.cur.q); }
+  }
+  apply(o: THREE.Object3D, alpha: number): void {
+    o.position.lerpVectors(this.prev.p, this.cur.p, alpha);
+    o.quaternion.slerpQuaternions(this.prev.q, this.cur.q, alpha);
+  }
 }
 
 async function boot(): Promise<void> {
@@ -83,38 +96,45 @@ async function boot(): Promise<void> {
   // a touchscreen laptop: show the touch controls once the screen is touched
   window.addEventListener('touchstart', enableTouch, { once: true, passive: true });
 
-  const world = createWorld(DT);
-  const truck = new Truck(world, SARATHI, spawnPoint());
-  const assist = new DriverAssist(SARATHI);
+  const session = new Session(SARATHI, DT);
+  const { truck, assist } = session;
+  // ?debug: the session on window, for poking at it from the console or a test script
+  if (params.has('debug')) (window as unknown as { __session: Session }).__session = session;
   const model = buildTruck(SARATHI);
   scene.add(model.root);
+  buildYard(scene);
+  const markers = buildMarkers(scene);
+  const jobPanel = new JobPanel(host, () => !!touchUi);
   const rig = new CameraRig(renderer.domElement, host.clientWidth / host.clientHeight);
 
   let voice: EngineVoice | null = null;
-  const prev = { p: new THREE.Vector3(), q: new THREE.Quaternion() };
-  const cur = { p: new THREE.Vector3(), q: new THREE.Quaternion() };
-  const readPose = (o: typeof cur) => {
-    const p = truck.pose();
-    o.p.set(p.x, p.y, p.z);
-    o.q.set(p.qx, p.qy, p.qz, p.qw);
+  const truckI = new Interp();
+  const trailerI = new Interp();
+  let trailerModel: TrailerModel | null = null;
+  let trailerJob = -1;
+  const syncTrailerModel = () => {
+    if (trailerJob === session.job.n) return;
+    if (trailerModel) { scene.remove(trailerModel.root); trailerModel.dispose(); }
+    trailerModel = buildTrailer(session.trailer.spec, session.job.cargo);
+    scene.add(trailerModel.root);
+    trailerJob = session.job.n;
+    trailerI.read(session.trailer.pose(), true);
   };
-  readPose(cur);
-  prev.p.copy(cur.p); prev.q.copy(cur.q);
+  truckI.read(truck.pose(), true);
+  syncTrailerModel();
 
   const clock = new FixedStep(SIM_HZ);
   let last = performance.now();
-  let pending: Command[] = [];
+  let pending: SessionCommand[] = [];
   let upsideDown = 0;
-  let tick = 0;
   let helpSeen = false; // the controls card shows until the player first drives off
-  const events: DrivetrainEvent[] = [];
+  const events: GameEvent[] = [];
   let raw = input.read(0);
-  let lastControls = { throttle: 0, brake: 0 };
 
   const reset = () => {
-    truck.reset(spawnPoint());
-    readPose(cur);
-    prev.p.copy(cur.p); prev.q.copy(cur.q);
+    session.reset();
+    truckI.read(truck.pose(), true);
+    trailerI.read(session.trailer.pose(), true);
   };
 
   document.addEventListener('visibilitychange', () => {
@@ -141,41 +161,59 @@ async function boot(): Promise<void> {
       else if (a === 'mute') { initAudio(); toggleMute(); }
       else if (a === 'setup') wheelSetup.toggle();
       else {
-        const c = commandFor(a);
+        const c = commandFor(a, session);
         if (c) pending.push(c);
       }
     }
     raw = input.read(dt);
 
-    const step = clock.advance(dt, (d) => {
-      tick++;
-      prev.p.copy(cur.p); prev.q.copy(cur.q);
-      for (const c of pending) {
-        const wasParked = assist.parkingBrake;
-        assist.command(truck, c, raw.clutch, events);
-        if (c.k === 'parking' && voice) voice.airHiss(wasParked ? 0.8 : 0.5);
-        if (c.k === 'parking' && wasParked && !helpSeen) { helpSeen = true; dash.hideHelp(); }
-      }
+    const step = clock.advance(dt, () => {
+      const wasParked = assist.parkingBrake;
+      const parkingPressed = pending.some((c) => c.k === 'parking');
+      session.step(raw, pending, events);
       pending = [];
-      const controls = assist.controls(truck, raw, d, events);
-      lastControls = controls;
-      truck.step(controls, d, events);
-      world.step();
-      readPose(cur);
+      if (parkingPressed) {
+        voice?.airHiss(wasParked ? 0.8 : 0.5);
+        if (wasParked && !helpSeen) { helpSeen = true; dash.hideHelp(); }
+      }
+      if (trailerJob !== session.job.n) syncTrailerModel();
+      truckI.read(truck.pose());
+      trailerI.read(session.trailer.pose());
     });
     const alpha = step.alpha;
-    model.root.position.lerpVectors(prev.p, cur.p, alpha);
-    model.root.quaternion.slerpQuaternions(prev.q, cur.q, alpha);
+    truckI.apply(model.root, alpha);
     // fell off the world, or on its roof for a few seconds: put it back
-    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(cur.q);
+    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(truckI.cur.q);
     upsideDown = up.y < 0.3 ? upsideDown + dt : 0;
-    if (cur.p.y < -20 || upsideDown > 3) { reset(); upsideDown = 0; }
+    if (truckI.cur.p.y < -20 || upsideDown > 3) { reset(); upsideDown = 0; }
 
     model.root.updateMatrixWorld();
     model.update(truck.wheels(), assist.steerNow);
-    model.setLights(lastControls.brake > 0.05, truck.dt.gear < 0);
-    rig.update(dt, model.root, model.eye, truck.speed);
+    const c = session.controls;
+    const reversing = truck.dt.gear < 0;
+    model.setLights(c.brake > 0.05, reversing);
+    if (trailerModel) {
+      trailerI.apply(trailerModel.root, alpha);
+      trailerModel.root.updateMatrixWorld();
+      trailerModel.update(session.trailer.wheels(), session.trailer.legsDown);
+      trailerModel.setLights(session.hitch.coupled && c.brake > 0.05, session.hitch.coupled && reversing);
+    }
+    const towing = session.hitch.coupled && trailerModel ? trailerModel.root : null;
+    // look back over the truck while backing up, and while waiting in neutral to pick up a trailer
+    const lookBack = truck.dt.gear < 0 || truck.speed < -0.5 || (session.job.stage === 'pickup' && truck.dt.gear === 0 && Math.abs(truck.speed) < 0.3);
+    rig.update(dt, model.root, model.eye, truck.speed, towing, lookBack);
     model.interior.visible = rig.mode === 'cab';
+
+    // job markers: arrow over the trailer to pick up, outline on the bay to deliver to
+    const j = session.job;
+    if (j.stage === 'pickup') {
+      const k = session.trailer.kingpin();
+      markers.set({ x: k.x, y: k.y + 3.2, z: k.z }, null, !!session.couple?.ok);
+    } else if (j.stage === 'deliver') {
+      const b = session.bayCheck;
+      markers.set({ x: j.bay.x, y: 4.5, z: (j.bay.z0 + j.bay.z1) / 2 }, j.bay, !!(b?.inside && b.aligned));
+    } else markers.set(null, null, false);
+    markers.update(dt);
 
     // keep the sun's shadow box centred on the truck
     sun.target.position.copy(model.root.position);
@@ -184,23 +222,37 @@ async function boot(): Promise<void> {
     // sound
     if (!voice && ctx) voice = new EngineVoice(SARATHI.engine.idle, SARATHI.engine.governed);
     if (voice) {
-      for (const e of events) if (e === 'grind') voice.grind();
+      for (const e of events) {
+        if (e === 'grind') voice.grind();
+        else if (e === 'coupled') coupleClunk();
+        else if (e === 'uncoupled') uncoupleClunk();
+        else if (e === 'impact') impactThud();
+        else if (e === 'jackknife') jackknifeBang();
+        else if (e === 'delivered') deliveredChime();
+        else if (e === 'cannotCouple') refuse();
+      }
       voice.update({
         running: truck.dt.running, cranking: truck.dt.cranking > 0, rpm: truck.dt.rpm,
         idle: SARATHI.engine.idle, rated: SARATHI.engine.governed, load: truck.dt.load,
-        throttle: lastControls.throttle, gearKey: gearLabel(truck.dt), speed: truck.speed, inside: rig.mode === 'cab',
+        throttle: c.throttle, gearKey: gearLabel(truck.dt), speed: truck.speed, inside: rig.mode === 'cab',
       }, dt);
     }
     events.length = 0;
 
     renderer.render(scene, rig.camera);
+    const tp = truck.pose();
     hud.stats.truck = {
       speed: truck.speed, kmh: Math.abs(truck.speed) * 3.6, gear: gearLabel(truck.dt), rpm: truck.dt.rpm,
-      x: cur.p.x, z: cur.p.z, heading: truck.heading(), camera: rig.mode,
+      x: tp.x, z: tp.z, heading: truck.heading(), camera: rig.mode,
     };
-    hud.frame(dt, tick);
+    hud.stats.job = {
+      stage: j.stage, coupled: session.hitch.coupled, coupleDistance: session.couple?.distance ?? -1,
+      cornersIn: session.bayCheck?.cornersIn ?? -1, damageTruck: session.damage.truck, damageCargo: session.damage.cargo,
+    };
+    hud.frame(dt, session.tick);
     touchUi?.update(assist.steerNow, truck.dt.mode === 'manual', assist.parkingBrake);
     dash.update({ speed: truck.speed, dt: truck.dt, parking: assist.parkingBrake, dir: assist.dir, muted: settings.muted, device: input.lastDevice });
+    jobPanel.update(session);
   });
 
   if (import.meta.env.PROD && 'serviceWorker' in navigator && !params.has('nosw')) {

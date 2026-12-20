@@ -73,6 +73,57 @@ async function check(browser, query, name, drive) {
   return fail;
 }
 
+// Yard: back the truck under the trailer with the keyboard (simple speed control by polling),
+// couple with F, pull away with the trailer, and look from the chase and top-down cameras.
+async function yard(browser) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  await page.goto(`http://localhost:${PORT}/?nosw&webgl`);
+  await page.waitForFunction(() => window.__rte && window.__rte.job && window.__rte.frames > 30, null, { timeout: 30000 });
+  const fail = [];
+  const job = () => page.evaluate(() => ({ ...window.__rte.job, speed: window.__rte.truck.speed }));
+  await page.keyboard.press('Space'); // parking brake off (also hides the help card)
+  // automatic: hold S at a standstill to select reverse, then S drives backwards and W brakes
+  let held = '';
+  const hold = async (k) => { if (held === k) return; if (held) await page.keyboard.up(held); held = k; if (k) await page.keyboard.down(k); };
+  const t0 = Date.now();
+  let j = await job();
+  while (Date.now() - t0 < 60000) {
+    j = await job();
+    if (j.coupleDistance >= 0 && j.coupleDistance < 0.4 && Math.abs(j.speed) < 0.5) break;
+    const want = Math.min(1.6, 0.35 * j.coupleDistance + 0.15);
+    const back = -j.speed; // reversing speed
+    if (j.coupleDistance < 0.35) await hold('KeyW');
+    else await hold(back < want ? 'KeyS' : back > want + 0.3 ? 'KeyW' : '');
+    await page.waitForTimeout(60);
+  }
+  await hold('KeyW');
+  await page.waitForTimeout(400);
+  await hold('');
+  await page.keyboard.press('KeyF');
+  await page.waitForTimeout(500);
+  j = await job();
+  console.log(`     yard: backed to ${j.coupleDistance.toFixed(2)} m in ${((Date.now() - t0) / 1000).toFixed(0)} s, coupled=${j.coupled}, stage=${j.stage}`);
+  if (!j.coupled) fail.push('yard: did not couple');
+  // pull away with the trailer
+  await page.keyboard.down('KeyW');
+  await page.waitForTimeout(5000);
+  await page.keyboard.up('KeyW');
+  await page.screenshot({ path: path.join(out, 'yard-chase.png') });
+  for (let i = 0; i < 2; i++) await page.keyboard.press('KeyC');
+  await page.waitForTimeout(1200);
+  await page.screenshot({ path: path.join(out, 'yard-top.png') });
+  const t = await page.evaluate(() => ({ ...window.__rte.truck }));
+  if (t.camera !== 'top') fail.push(`yard: camera is ${t.camera}, not top`);
+  if (!(t.kmh > 5)) fail.push(`yard: did not pull away (${t.kmh.toFixed(1)} km/h)`);
+  if (errors.length) fail.push('yard page errors: ' + errors.join(' | '));
+  console.log(`${fail.length ? 'FAIL' : 'ok  '} yard: pulling ${t.kmh.toFixed(1)} km/h, camera ${t.camera}`);
+  await page.close();
+  return fail;
+}
+
 // Phone: emulated Pixel 7 held sideways, driven with real multi-touch events (one thumb on the
 // accelerator, the other dragging the wheel), plus a portrait screenshot for the rotate hint.
 async function phone(browser) {
@@ -107,6 +158,7 @@ async function phone(browser) {
   if (!(turned.heading - straight.heading > 0.15)) fail.push('phone: wheel did not steer left');
   // tilt steering: switch it on, hold the phone level, then turn it 15° left with the gas held
   await page.locator('#touch [data-a="reset"]').tap();
+  await page.locator('#touch [data-a="parking"]').tap(); // reset sets the parking brake
   await page.locator('#touch [data-a="tilt"]').click();
   const orient = (turnDeg) => page.evaluate((t) => {
     // beta/gamma of a phone held upright and turned t degrees anticlockwise, for the current screen angle
@@ -147,6 +199,7 @@ async function phone(browser) {
   try {
     failures = failures.concat(await check(browser, '?nosw', 'auto'));
     failures = failures.concat(await check(browser, '?nosw&webgl', 'webgl2', true));
+    failures = failures.concat(await yard(browser));
     failures = failures.concat(await phone(browser));
   } finally {
     await browser.close();
