@@ -5,7 +5,7 @@ import type { RawInput } from '../sim/assist';
 
 export type Action =
   | 'parking' | 'ignition' | 'mode' | 'shiftUp' | 'shiftDown' | 'neutral' | 'reverse'
-  | 'camera' | 'help' | 'reset' | 'mute' | 'setup' | 'couple'
+  | 'camera' | 'help' | 'reset' | 'mute' | 'setup' | 'couple' | 'map'
   | `gear${number}`;
 
 /** Calibration of one axis: raw value when released / fully applied. */
@@ -49,7 +49,7 @@ const dead = (x: number, d = 0.08) => (Math.abs(x) < d ? 0 : (x - Math.sign(x) *
 const KEY_ACTIONS: Record<string, Action> = {
   Space: 'parking', KeyI: 'ignition', KeyT: 'mode', KeyE: 'shiftUp', KeyQ: 'shiftDown',
   KeyN: 'neutral', KeyR: 'reverse', KeyC: 'camera', KeyH: 'help', Home: 'reset', Backspace: 'reset',
-  KeyM: 'mute', KeyK: 'setup', KeyF: 'couple', Enter: 'couple',
+  KeyM: 'mute', KeyK: 'setup', KeyF: 'couple', Enter: 'couple', Tab: 'map',
   Digit1: 'gear1', Digit2: 'gear2', Digit3: 'gear3', Digit4: 'gear4', Digit5: 'gear5',
   Digit6: 'gear6', Digit7: 'gear7', Digit8: 'gear8', Digit9: 'gear9',
 };
@@ -85,7 +85,7 @@ export class Input {
   constructor(target: Window = window) {
     target.addEventListener('keydown', (e) => {
       if (this.paused) return;
-      if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Backspace'].includes(e.code)) e.preventDefault();
+      if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Backspace', 'Tab'].includes(e.code)) e.preventDefault();
       this.keys.add(e.code);
       this.lastDevice = 'keyboard';
       if (!e.repeat && KEY_ACTIONS[e.code]) this.actions.push(KEY_ACTIONS[e.code]);

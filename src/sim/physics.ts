@@ -16,10 +16,12 @@ export const GROUND_Y = 0.06;
 /** Half-size of the flat physics ground, m (the visual grass matches it). */
 export const GROUND_HALF = 5000;
 
-export function createWorld(dt: number): RAPIER.World {
+/** A physics world. With `flat`, an endless flat slab is the ground (the test track); without,
+ *  the ground comes from map tiles (src/world/stream.ts). */
+export function createWorld(dt: number, flat = true): RAPIER.World {
   const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
   world.timestep = dt;
   // flat ground: a thick slab whose top face is the road surface
-  world.createCollider(RAPIER.ColliderDesc.cuboid(GROUND_HALF, 1, GROUND_HALF).setTranslation(0, GROUND_Y - 1, 0).setFriction(1));
+  if (flat) world.createCollider(RAPIER.ColliderDesc.cuboid(GROUND_HALF, 1, GROUND_HALF).setTranslation(0, GROUND_Y - 1, 0).setFriction(1));
   return world;
 }

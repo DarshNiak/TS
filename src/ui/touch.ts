@@ -16,6 +16,7 @@ const BUTTONS: { a: Action | 'fullscreen' | 'tilt'; label: string; title: string
   { a: 'couple', label: '🔗', title: 'Couple / uncouple trailer' },
   { a: 'parking', label: 'P', title: 'Parking brake' },
   { a: 'camera', label: '🎥', title: 'Camera' },
+  { a: 'map', label: '🗺', title: 'Map' },
   { a: 'mode', label: 'A/M', title: 'Gearbox mode' },
   { a: 'ignition', label: '🔑', title: 'Engine on / off' },
   { a: 'reset', label: '↺', title: 'Reset truck' },

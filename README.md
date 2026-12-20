@@ -4,7 +4,7 @@ A browser truck-driving and logistics game set on Indian roads, starting in Navs
 Co-op is peer-to-peer (no game server), with Firebase for accounts and cloud saves.
 
 - Product requirements and build order: [RTE-Truck-Simulator-PRD.md](RTE-Truck-Simulator-PRD.md)
-- Current milestone: **M2 — Trailers and cargo** (coupling, articulated trailer and jack-knifing, load that changes handling, damage, top-down reversing camera, a depot with delivery bays). Done before it: M0 — Skeleton, M1 — Drive a truck (keyboard, gamepad, wheel and touch input).
+- Current milestone: **M3 — Navsari world** (map phase 0: Navsari, the Dandi road, NH48 and the roads to Surat and Hazira port, streamed in 1 km tiles, with signs in English, Hindi and Gujarati). Done before it: M0 — Skeleton, M1 — Drive a truck (keyboard, gamepad, wheel and touch input), M2 — Trailers and cargo (coupling, jack-knifing, load, damage, the depot's delivery bays).
 - Play the latest build: https://darshniak.github.io/TS/
 
 ## Develop
@@ -18,12 +18,41 @@ npm run e2e        # after a build: Playwright smoke check, screenshots in tests
 ```
 
 Address options: `?webgl` forces the WebGL2 backend, `?webgpu` forces WebGPU (even on a
-software adapter), `?nosw` skips the service worker, `?debug` puts the session on
-`window.__session` for the console.
+software adapter), `?nosw` skips the service worker, `?track` opens the M0 test track instead
+of the map, `?spawn=surat` starts at a junction of the road map (node ids such as `navsari`,
+`sachin`, `palsana`, `dandi`, `hazira`), and `?debug` puts the session on `window.__session`,
+plus `__teleport(x, z, heading)` and `__autopilot('surat')` (drives itself until you touch a
+control) for the console.
+
+## The Navsari map (M3)
+
+The RTE depot is on the east side of Navsari. Leave by the gate in the south, take the Gandevi
+road into town, and from Navsari's main junction:
+
+- north on the **Navsari–Surat road** (SH 6) over the Purna and Mindhola bridges, through
+  Maroli, Sachin and Udhna into Surat, then west on the **Hazira road** to the container port
+  on the Tapi;
+- east to **NH48** (four lanes, divided), south past the Boriach toll plaza towards Chikhli and
+  Mumbai, north past Palsana and Kadodara towards Vadodara (the map ends at a barrier each way);
+- south-west on the **Dandi road** through Jalalpore to the Salt March memorial by the sea;
+- south-east through Amalsad's chikoo orchards to **Gandevi** and **Bilimora**.
+
+Tab (🗺 on phones) opens the region map; the line at the bottom names the road you are on and
+the nearest town. The map is a 1:12 recreation: Navsari to Surat is about 2.5 km of game road,
+two minutes at the 80 km/h limiter, while signs and milestones show real kilometres.
+
+How it is made: `src/data/navsari.ts` is the source map (real latitudes and longitudes of the
+towns, roads, rivers and coast, traced by hand as a stand-in for an OpenStreetMap extract, with
+names in three languages). The world pipeline (`src/world/`) projects and scales it, smooths
+and joins the roads, raises bridges over the rivers, shapes the terrain (coastal plain, sea,
+river channels, flat road corridors), places buildings, trees, signs and landmarks, and cuts
+it into 1 km tiles. The dev server makes tiles on request; the build writes them to
+`dist/tiles/navsari/`. The game streams them: colliders for tiles within 450 m of the truck,
+meshes out to the haze (1.6 km, 1 km on phones).
 
 ## The yard job (M2)
 
-You start in the depot in the middle of the test track, in front of a trailer. Back under it
+You start in the depot, in front of a trailer. Back under it
 (the camera looks back for you), press **F** to couple, drive round to the bay outlined in
 orange, reverse the trailer in (the top-down camera helps), and set the parking brake. The
 loads rotate: an empty 40 ft container, 12 t of Surat textiles, then 24 t of steel coils from
@@ -45,6 +74,7 @@ the bay wall or bollards, or jack-knifing, damages the truck (it loses power) an
 | Shift | Clutch pedal |
 | I | Engine on / off |
 | C | Camera: chase → cab → top-down (for reversing) → free |
+| Tab | Region map |
 | Drag / scroll | Look around / zoom the chase camera |
 | Home | Reset the truck |
 | K | Set up a steering wheel and pedals |
@@ -53,7 +83,7 @@ the bay wall or bollards, or jack-knifing, damages the truck (it loses power) an
 
 Phones and tablets (hold sideways): on-screen steering wheel (slide your thumb left or right),
 GAS and BRAKE pedals, optional tilt steering (tap **TILT**, turn the phone like a wheel; a
-quick tap on the on-screen wheel sets straight ahead), buttons for parking brake, camera, gearbox, engine, reset, mute, help and
+quick tap on the on-screen wheel sets straight ahead), buttons for parking brake, camera, map, gearbox, engine, reset, mute, help and
 full screen; + and − shift buttons appear in manual. Drag to look around, pinch to zoom. Phones
 get a lighter graphics preset (`?hq` forces full quality, `?lq` the light one, `?touch` shows
 the touch controls on a desktop). Add it to the home screen to play full screen in landscape.
@@ -67,14 +97,19 @@ with **K** and remembered in the browser.
 ```
 src/
   config.ts        version, sim rate
-  data/            tunable numbers (track, trucks, trailers and cargo, yard)
+  data/            tunable numbers (track, trucks, trailers and cargo, yard) and the source map
+                   of Navsari to Surat (navsari.ts)
   sim/             deterministic simulation: fixed-step clock, seeded RNG, track maths,
                    Rapier world, truck body, drivetrain (engine, clutch, gearbox), driver assists,
-                   trailer, fifth wheel, yard and bays, damage, the driving session and job
+                   trailer, fifth wheel, yard and bays, damage, the driving session and job,
+                   a route-following autopilot
+  world/           world pipeline (projection, roads, bridges, terrain, props, 1 km tiles),
+                   road meshes, routes on the road graph, tile streaming
   input/           keyboard, gamepad and steering-wheel input
   audio/           synthesised sound: audio bus, diesel engine voice
-  render/          three.js renderer, scene, track and yard, truck and trailer models, cameras
-  ui/              HUD, dashboard, job card, controls card, touch controls, wheel setup
+  render/          three.js renderer, sky, track and yard, map tiles, signs, truck and trailer
+                   models, cameras
+  ui/              HUD, dashboard, job card, region map, controls card, touch controls, wheel setup
 public/            PWA manifest, icon, service worker
 tests/             Vitest unit tests; e2e/ Playwright smoke check
 ```

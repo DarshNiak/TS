@@ -23,8 +23,14 @@ export function wallBox() {
 }
 
 /** Add the yard's fixed colliders to the world. They report hard contacts for damage. */
-export function createYard(world: RAPIER.World): RAPIER.Collider[] {
+export function createYard(world: RAPIER.World, pad = false): RAPIER.Collider[] {
   const out: RAPIER.Collider[] = [];
+  // in the map, the concrete pad and apron are slabs of their own (no endless flat ground)
+  if (pad) for (const r of [YARD.pad, YARD.apron]) {
+    out.push(world.createCollider(
+      RAPIER.ColliderDesc.cuboid((r.x1 - r.x0) / 2, 0.5, (r.z1 - r.z0) / 2).setTranslation((r.x0 + r.x1) / 2, GROUND_Y - 0.5, (r.z0 + r.z1) / 2).setFriction(1),
+    ));
+  }
   const w = wallBox();
   out.push(world.createCollider(
     RAPIER.ColliderDesc.cuboid((w.x1 - w.x0) / 2, w.height / 2, w.thickness / 2).setTranslation((w.x0 + w.x1) / 2, GROUND_Y + w.height / 2, w.z).setFriction(0.5),

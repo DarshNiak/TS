@@ -10,9 +10,33 @@ const versionFile = {
   },
 };
 
+// map tiles: made by the world pipeline from src/data/navsari.ts. Served on the fly by the dev
+// server and written to dist/tiles/ by the build (one JSON file per 1 km tile, plus index.json).
+const worldTiles = {
+  name: 'world-tiles',
+  async configureServer(server: any) {
+    server.middlewares.use(async (req: any, res: any, next: any) => {
+      const m = /\/tiles\/navsari\/(index|(-?\d+)_(-?\d+))\.json/.exec(req.url ?? '');
+      if (!m) return next();
+      const mod = await server.ssrLoadModule('/src/world/tiles.ts');
+      const body = m[1] === 'index' ? mod.makeIndex() : mod.makeTile(Number(m[2]), Number(m[3]));
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify(body));
+    });
+  },
+  async generateBundle(this: any) {
+    const { makeIndex, makeTile } = await import('./src/world/tiles');
+    const index = makeIndex();
+    this.emitFile({ type: 'asset', fileName: 'tiles/navsari/index.json', source: JSON.stringify(index) });
+    for (const [tx, tz] of index.tiles) {
+      this.emitFile({ type: 'asset', fileName: `tiles/navsari/${tx}_${tz}.json`, source: JSON.stringify(makeTile(tx, tz)) });
+    }
+  },
+};
+
 export default defineConfig({
   base: './',
-  plugins: [versionFile],
+  plugins: [versionFile, worldTiles],
   // three.js is split into its own chunk so game code updates don't re-download it
   build: {
     target: 'es2022',

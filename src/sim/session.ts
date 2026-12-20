@@ -49,9 +49,13 @@ export class Session {
   private queue = new RAPIER.EventQueue(true);
   private truckColliders: Set<number>;
 
-  constructor(readonly spec: TruckSpec, readonly dt: number, firstJob = 0) {
-    this.world = createWorld(dt);
-    createYard(this.world);
+  /**
+   * `map`: the depot stands in the Navsari map and the ground comes from map tiles (streamed in
+   * by src/world/stream.ts); otherwise the yard sits on an endless flat test ground.
+   */
+  constructor(readonly spec: TruckSpec, readonly dt: number, firstJob = 0, readonly map = false) {
+    this.world = createWorld(dt, !map);
+    createYard(this.world, map);
     this.truck = new Truck(this.world, spec, this.truckStart());
     this.truckColliders = new Set(this.truck.colliders.map((c) => c.handle));
     this.assist = new DriverAssist(spec);
@@ -85,6 +89,13 @@ export class Session {
     }
     this.truck.reset(this.truckStart());
     this.assist.parkingBrake = true;
+  }
+
+  /** Move the truck somewhere else in the map (debugging and tests); the trailer stays behind. */
+  teleport(x: number, z: number, heading: number, groundY: number): void {
+    this.hitch.release();
+    if (this.job.stage === 'deliver') this.job.stage = 'pickup';
+    this.truck.reset({ x, z, heading, groundY });
   }
 
   /** One fixed step. `commands` are this step's key presses. */

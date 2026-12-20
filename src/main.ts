@@ -10,12 +10,15 @@ import { Input, type Action } from './input/input';
 import { CameraRig } from './render/cameras';
 import { chooseQuality, isTouchDevice } from './render/quality';
 import { chooseBackend, createRenderer, watchWebGPU } from './render/renderer';
-import { buildScene } from './render/scene';
+import { buildScene, buildSky } from './render/scene';
+import { loadSignFonts } from './render/signs';
+import { WorldView } from './render/worldmesh';
 import { buildTrailer, type TrailerModel } from './render/trailermodel';
 import { buildTruck } from './render/truckmodel';
 import { buildMarkers, buildYard } from './render/yardmesh';
 import { gearLabel } from './sim/drivetrain';
 import { FixedStep } from './sim/fixed';
+import { Autopilot } from './sim/autopilot';
 import { initPhysics } from './sim/physics';
 import { Session, type GameEvent, type SessionCommand } from './sim/session';
 import type { Pose } from './sim/truck';
@@ -23,7 +26,12 @@ import { Dash } from './ui/dash';
 import { Hud } from './ui/hud';
 import { JobPanel } from './ui/jobpanel';
 import { TouchControls } from './ui/touch';
+import { MapView } from './ui/map';
 import { WheelSetup } from './ui/wheelsetup';
+import { WORLD } from './data/navsari';
+import { RoadGraph } from './world/route';
+import { edgeWalls, WorldStream } from './world/stream';
+import type { TileData, WorldIndex } from './world/tiles';
 import './style.css';
 
 const DT = 1 / SIM_HZ;
@@ -76,9 +84,16 @@ async function boot(): Promise<void> {
     host.innerHTML = '<p class="fatal">This browser cannot run 3D graphics (no WebGPU or WebGL2). Try a recent Chrome, Edge or Firefox.</p>';
     throw err;
   }
-  loading.remove();
   const { renderer, backend } = made;
-  const { scene, sun } = buildScene(quality);
+  // the Navsari map, or ?track for the M0 test track
+  const onMap = !params.has('track');
+  const low = quality.trees < 600;
+  let index: WorldIndex | null = null;
+  if (onMap) {
+    loading.textContent = 'Loading Navsari…';
+    [index] = await Promise.all([fetch('./tiles/navsari/index.json').then((r) => r.json() as Promise<WorldIndex>), loadSignFonts()]);
+  }
+  const { scene, sun } = onMap ? buildSky(quality, low ? 1100 : 1700) : buildScene(quality);
   const hud = new Hud(host, backend);
   const dash = new Dash(host, SARATHI);
   const input = new Input();
@@ -96,13 +111,57 @@ async function boot(): Promise<void> {
   // a touchscreen laptop: show the touch controls once the screen is touched
   window.addEventListener('touchstart', enableTouch, { once: true, passive: true });
 
-  const session = new Session(SARATHI, DT);
+  const session = new Session(SARATHI, DT, 0, onMap);
   const { truck, assist } = session;
   // ?debug: the session on window, for poking at it from the console or a test script
   if (params.has('debug')) (window as unknown as { __session: Session }).__session = session;
+  // map tiles stream in around the truck: colliders close by, meshes as far as the haze
+  let view: WorldView | null = null;
+  let stream: WorldStream | null = null;
+  let map: MapView | null = null;
+  if (index) {
+    view = new WorldView(scene, low ? 0.45 : 1, low ? 2 : 1);
+    const source = { tile: (tx: number, tz: number) => fetch(`./tiles/navsari/${tx}_${tz}.json`).then((r) => { if (!r.ok) throw new Error(String(r.status)); return r.json() as Promise<TileData>; }) };
+    stream = new WorldStream(index, source, session.world, view, { render: low ? 1000 : 1600, physics: 450 });
+    edgeWalls(session.world, index);
+    const p0 = truck.pose();
+    await stream.preload(p0.x, p0.z, 700, (d, n) => { loading.textContent = `Loading Navsari… ${d}/${n}`; });
+    // build the views near the start before the first frame
+    for (let k = 0; k < 12; k++) stream.update(p0.x, p0.z);
+    map = new MapView(host, index);
+  }
+  loading.remove();
+  const graph = index ? new RoadGraph(index) : null;
+  let autopilot: Autopilot | null = null;
+  const teleport = async (x: number, z: number, heading: number) => {
+    if (!stream) return;
+    await stream.preload(x, z, 500);
+    const g = stream.heightAt(x, z) ?? 0;
+    session.teleport(x, z, heading, g + 0.45);
+    stream.update(x, z);
+    truckI.read(truck.pose(), true);
+  };
+  /** drive by itself to a node of the road map (debugging and the e2e check) */
+  const autoDrive = (to: string) => {
+    if (!graph || !index) return false;
+    const p = truck.pose();
+    let from = index.nodes[0], best = Infinity;
+    for (const n of index.nodes) { const d = Math.hypot(n.x - p.x, n.z - p.z); if (d < best) { best = d; from = n; } }
+    const inYard = Math.abs(p.x) < 95 && p.z < 76;
+    const lead = inYard ? [{ x: p.x, z: p.z }, { x: p.x + 20 * Math.cos(truck.heading()), z: p.z - 20 * Math.sin(truck.heading()) }, { x: -8, z: 30 }, { x: -2, z: 60 }] : [{ x: p.x, z: p.z }];
+    const r = graph.route(inYard ? 'depot' : from.id, to, lead);
+    if (!r) return false;
+    autopilot = new Autopilot(r.pts);
+    if (assist.parkingBrake) pending.push({ k: 'parking' });
+    return true;
+  };
+  if (params.has('debug')) Object.assign(window, { __teleport: teleport, __autopilot: autoDrive, __stream: stream, __graph: graph });
   const model = buildTruck(SARATHI);
   scene.add(model.root);
   buildYard(scene);
+  // ?spawn=surat: start somewhere else on the map
+  const spawn = params.get('spawn');
+  const spawnNode = spawn && index ? index.nodes.find((n) => n.id === spawn) : null;
   const markers = buildMarkers(scene);
   const jobPanel = new JobPanel(host, () => !!touchUi);
   const rig = new CameraRig(renderer.domElement, host.clientWidth / host.clientHeight);
@@ -127,6 +186,7 @@ async function boot(): Promise<void> {
   let last = performance.now();
   let pending: SessionCommand[] = [];
   let upsideDown = 0;
+  let placeTimer = 0;
   let helpSeen = false; // the controls card shows until the player first drives off
   const events: GameEvent[] = [];
   let raw = input.read(0);
@@ -136,6 +196,17 @@ async function boot(): Promise<void> {
     truckI.read(truck.pose(), true);
     trailerI.read(session.trailer.pose(), true);
   };
+
+  if (spawnNode && index) {
+    // face along a road leaving the node, on its left lane
+    let h = 0, x = spawnNode.x, z = spawnNode.z;
+    for (const r of index.roads) {
+      const n = r.p.length;
+      if (r.from === spawnNode.id) { h = Math.atan2(-(r.p[7] - r.p[1]), r.p[6] - r.p[0]); x = r.p[6]; z = r.p[7]; break; }
+      if (r.to === spawnNode.id) { h = Math.atan2(-(r.p[n - 7] - r.p[n - 1]), r.p[n - 8] - r.p[n - 2]); x = r.p[n - 8]; z = r.p[n - 7]; break; }
+    }
+    await teleport(x - Math.sin(h) * 2, z - Math.cos(h) * 2, h);
+  }
 
   document.addEventListener('visibilitychange', () => {
     last = performance.now();
@@ -160,12 +231,20 @@ async function boot(): Promise<void> {
       else if (a === 'reset') reset();
       else if (a === 'mute') { initAudio(); toggleMute(); }
       else if (a === 'setup') wheelSetup.toggle();
+      else if (a === 'map') map?.toggle();
       else {
         const c = commandFor(a, session);
         if (c) pending.push(c);
       }
     }
     raw = input.read(dt);
+    if (autopilot) {
+      const touched = raw.accel > 0.05 || raw.brake > 0.05 || Math.abs(raw.steer) > 0.1;
+      if (touched || autopilot.done) autopilot = null;
+      else raw = autopilot.drive(truck);
+    }
+    const tp0 = truck.pose();
+    stream?.update(tp0.x, tp0.z);
 
     const step = clock.advance(dt, () => {
       const wasParked = assist.parkingBrake;
@@ -185,7 +264,7 @@ async function boot(): Promise<void> {
     // fell off the world, or on its roof for a few seconds: put it back
     const up = new THREE.Vector3(0, 1, 0).applyQuaternion(truckI.cur.q);
     upsideDown = up.y < 0.3 ? upsideDown + dt : 0;
-    if (truckI.cur.p.y < -20 || upsideDown > 3) { reset(); upsideDown = 0; }
+    if (truckI.cur.p.y < (onMap ? WORLD.water - 1.5 : -20) || upsideDown > 3) { reset(); upsideDown = 0; autopilot = null; }
 
     model.root.updateMatrixWorld();
     model.update(truck.wheels(), assist.steerNow);
@@ -200,7 +279,7 @@ async function boot(): Promise<void> {
     }
     const towing = session.hitch.coupled && trailerModel ? trailerModel.root : null;
     // look back over the truck while backing up, and while waiting in neutral to pick up a trailer
-    const lookBack = truck.dt.gear < 0 || truck.speed < -0.5 || (session.job.stage === 'pickup' && truck.dt.gear === 0 && Math.abs(truck.speed) < 0.3);
+    const lookBack = truck.dt.gear < 0 || truck.speed < -0.5 || (session.job.stage === 'pickup' && truck.dt.gear === 0 && Math.abs(truck.speed) < 0.3 && (session.couple?.distance ?? 99) < 40);
     rig.update(dt, model.root, model.eye, truck.speed, towing, lookBack);
     model.interior.visible = rig.mode === 'cab';
 
@@ -239,6 +318,12 @@ async function boot(): Promise<void> {
     }
     events.length = 0;
 
+    if (view) view.follow(rig.camera.position.x, rig.camera.position.z);
+    if (map) {
+      placeTimer -= dt;
+      if (placeTimer <= 0) { placeTimer = 0.3; map.where(truckI.cur.p.x, truckI.cur.p.z); }
+      map.draw(truckI.cur.p.x, truckI.cur.p.z, truck.heading());
+    }
     renderer.render(scene, rig.camera);
     const tp = truck.pose();
     hud.stats.truck = {
@@ -249,6 +334,7 @@ async function boot(): Promise<void> {
       stage: j.stage, coupled: session.hitch.coupled, coupleDistance: session.couple?.distance ?? -1,
       cornersIn: session.bayCheck?.cornersIn ?? -1, damageTruck: session.damage.truck, damageCargo: session.damage.cargo,
     };
+    if (stream) hud.stats.world = { ...stream.counts(), misses: stream.misses, worstBuildMs: Math.round(stream.worstBuildMs), autopilot: !!autopilot };
     hud.frame(dt, session.tick);
     touchUi?.update(assist.steerNow, truck.dt.mode === 'manual', assist.parkingBrake);
     dash.update({ speed: truck.speed, dt: truck.dt, parking: assist.parkingBrake, dir: assist.dir, muted: settings.muted, device: input.lastDevice });

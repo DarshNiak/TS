@@ -19,7 +19,7 @@ function stripGeometry(s: Strip): THREE.BufferGeometry {
 }
 
 /** Small tiling noise texture so flat colours don't look like plastic. */
-function noiseTexture(base: [number, number, number], spread: number, seed: number): THREE.DataTexture {
+export function noiseTexture(base: [number, number, number], spread: number, seed: number): THREE.DataTexture {
   const n = 128;
   const data = new Uint8Array(n * n * 4);
   const rng = new Rng(seed);
@@ -45,10 +45,11 @@ export interface GameScene {
   sun: THREE.DirectionalLight;
 }
 
-export function buildScene(quality: { shadowSize: number; trees: number } = { shadowSize: 2048, trees: 600 }): GameScene {
+/** Sky colour, haze, and the sun with a shadow box that follows the truck. */
+export function buildSky(quality: { shadowSize: number }, fogFar = 1400): GameScene {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(SKY);
-  scene.fog = new THREE.Fog(SKY, 250, 1400);
+  scene.fog = new THREE.Fog(SKY, fogFar * 0.2, fogFar);
 
   scene.add(new THREE.HemisphereLight(0xdfeeff, 0x6b5a3a, 1.1));
   const sun = new THREE.DirectionalLight(0xfff1d6, 2.6);
@@ -60,6 +61,12 @@ export function buildScene(quality: { shadowSize: number; trees: number } = { sh
   sun.shadow.bias = -0.0004;
   sc.layers.enableAll(); // the cab shell (layer 1) keeps casting shadows when hidden from the cab camera
   scene.add(sun, sun.target);
+  return { scene, sun };
+}
+
+/** The M0 test track: oval, grass, cones and trees around a flat yard. */
+export function buildScene(quality: { shadowSize: number; trees: number } = { shadowSize: 2048, trees: 600 }): GameScene {
+  const { scene, sun } = buildSky(quality);
 
   // grass
   const grassTex = noiseTexture([92, 128, 60], 0.35, 11);
