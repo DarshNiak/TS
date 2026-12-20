@@ -20,8 +20,10 @@ export const PROFILES: Record<RoadClass, RoadProfile> = {
   nh: { half: 10, lanes: 2, laneW: 3.5, median: 1.5, divided: true, minRadius: 45 },
   major: { half: 6, lanes: 2, laneW: 2.9, median: 0, divided: false, minRadius: 22 },
   sh: { half: 4.75, lanes: 1, laneW: 3.5, median: 0, divided: false, minRadius: 16 },
-  town: { half: 3.75, lanes: 1, laneW: 3.25, median: 0, divided: false, minRadius: 8 },
-  lane: { half: 3.0, lanes: 1, laneW: 3.0, median: 0, divided: false, minRadius: 6 },
+  // Indian Road Congress widths: district and town roads about 6.5 m; village roads single-lane
+  // (3.75 m carriageway with edge strips), driven down the middle
+  town: { half: 3.25, lanes: 1, laneW: 3.0, median: 0, divided: false, minRadius: 8 },
+  lane: { half: 2.0, lanes: 1, laneW: 1.0, median: 0, divided: false, minRadius: 6 },
 };
 
 /** Distance from the centre line to the middle of the left-hand (slow) lane, m. India keeps left. */

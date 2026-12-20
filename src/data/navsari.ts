@@ -1,8 +1,12 @@
-// The Navsari map: constants for the world pipeline (src/world/pipeline.ts) and the places on
-// it, with their names in English, Hindi and Gujarati. The roads, rivers, sea and town density
-// come from real map data (src/data/real/navsari.json, made by tools/realmap from Overture
-// Maps / OpenStreetMap). Everything is a 1:4 recreation: real distances are a quarter as long
-// in the game, roads keep their real widths. Businesses are invented brands.
+// The maps: constants for the world pipeline (src/world/pipeline.ts) and the places on them, with
+// their names in English, Hindi and Gujarati. Roads, railways, rivers, sea and buildings come
+// from real map data (src/data/real/<map>.json, made by tools/realmap from Overture Maps /
+// OpenStreetMap). Businesses are invented brands.
+//  - navsari: the South Gujarat region (Navsari, Surat, NH 48) as a 1:4 recreation: real
+//    distances are a quarter as long, roads keep their real widths, buildings follow the real
+//    density;
+//  - amalsad: the Amalsad - Bilimora corridor at 1:1, true to scale, every road and lane and
+//    every real building footprint.
 
 export type LatLon = [lat: number, lon: number];
 
@@ -25,13 +29,35 @@ export interface PlaceSrc {
   beyondKm?: number;
 }
 
+export type MapId = 'navsari' | 'amalsad';
+
+export interface MapDef {
+  id: MapId;
+  names: Names;
+  /** projection origin: the RTE depot (picked by tools/realmap). Game (0, 0) is the depot's centre. */
+  origin: LatLon;
+  /** game metres per real metre */
+  scale: number;
+  /** the playable area: tiles are made for this box (the same as the real data's bounds) */
+  bounds: { south: number; north: number; west: number; east: number };
+  places: PlaceSrc[];
+  toll: { names: Names; ref: string; at: LatLon } | null;
+  /** the place a container port is laid out near, if any */
+  port: string | null;
+}
+
+let active: MapId = 'navsari';
+/** Pick the map the world pipeline builds (Node: the build, the dev server, tests). */
+export function useMap(id: MapId): void { active = id; }
+export function activeMap(): MapDef { return MAPS[active]; }
+
 export const WORLD = {
   /** road surface height above the terrain model (matches GROUND_Y in sim/physics.ts) */
   lift: 0.06,
-  /** projection origin: the RTE depot east of Navsari (picked by tools/realmap). Game (0, 0) is the depot's centre. */
-  origin: [20.937694, 72.959385] as LatLon,
-  /** game metres per real metre */
-  scale: 1 / 4,
+  /** projection origin of the active map (its depot) */
+  get origin(): LatLon { return MAPS[active].origin; },
+  /** game metres per real metre, on the active map */
+  get scale(): number { return MAPS[active].scale; },
   /** map tiles are square, this many game metres */
   tile: 1000,
   /** terrain grid spacing inside a tile, m (tile / cells) */
@@ -69,3 +95,24 @@ export const BOUNDS = { south: 20.735, north: 21.215, west: 72.62, east: 73.075 
 
 /** Toll plaza on NH 48 (structure only until M5). */
 export const TOLL = { names: { en: 'Boriach Toll Plaza', hi: 'बोरियाच टोल प्लाज़ा', gu: 'બોરીયાચ ટોલ પ્લાઝા' }, ref: 'NH 48', at: [20.872, 73.03] as LatLon };
+
+/** Places on the 1:1 Amalsad - Bilimora map; the towns beyond its edges are shown on signs. */
+export const PLACES_AMALSAD: PlaceSrc[] = [
+  { id: 'amalsad', names: { en: 'Amalsad', hi: 'अमलसाड', gu: 'અમલસાડ' }, at: [20.8655, 72.9735], kind: 'village', radius: 450, floors: 2 },
+  { id: 'bilimora', names: { en: 'Bilimora', hi: 'बिलिमोरा', gu: 'બીલીમોરા' }, at: [20.769, 72.961], kind: 'town', radius: 1300, floors: 4 },
+  { id: 'navsari', names: { en: 'Navsari', hi: 'नवसारी', gu: 'નવસારી' }, at: [20.946, 72.927], kind: 'town', radius: 0, floors: 0, beyondKm: 9 },
+  { id: 'gandevi', names: { en: 'Gandevi', hi: 'गणदेवी', gu: 'ગણદેવી' }, at: [20.814, 72.996], kind: 'town', radius: 0, floors: 0, beyondKm: 1 },
+  { id: 'chikhli', names: { en: 'Chikhli', hi: 'चीखली', gu: 'ચીખલી' }, at: [20.758, 73.063], kind: 'town', radius: 0, floors: 0, beyondKm: 8 },
+];
+
+export const MAPS: Record<MapId, MapDef> = {
+  navsari: {
+    id: 'navsari', names: { en: 'South Gujarat (1:4)', hi: 'दक्षिण गुजरात (1:4)', gu: 'દક્ષિણ ગુજરાત (1:4)' },
+    origin: [20.937694, 72.959385], scale: 1 / 4, bounds: BOUNDS, places: PLACES, toll: TOLL, port: 'hazira',
+  },
+  amalsad: {
+    id: 'amalsad', names: { en: 'Amalsad - Bilimora (1:1)', hi: 'अमलसाड - बिलिमोरा (1:1)', gu: 'અમલસાડ - બીલીમોરા (1:1)' },
+    origin: [20.86059, 72.968865], scale: 1, bounds: { south: 20.745, north: 20.88, west: 72.935, east: 72.99 },
+    places: PLACES_AMALSAD, toll: null, port: null,
+  },
+};

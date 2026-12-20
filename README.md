@@ -62,6 +62,23 @@ The data in `navsari.json` is © OpenStreetMap contributors, available under the
 License (ODbL), via Overture Maps. To rebuild it: `python3 tools/realmap/extract.py` then
 `python3 tools/realmap/build.py` (needs `pyarrow`, `shapely` and `numpy`).
 
+## The Amalsad–Bilimora map (1:1)
+
+A second map, at **true size**: the 15 km corridor from Amalsad down to Bilimora and the
+Ambika river, with every road and nearly every building from the map data where it really is.
+Pick it on the region map (Tab, or 🗺 on phones), or open the game with `?map=amalsad`.
+
+- **Buildings:** 33,673 real footprints (Overture Maps / OpenStreetMap) as 36,812 boxes. Plain
+  footprints become one rotated box; L-shapes and courtyards are split into up to four boxes. Over
+  99% are placed; the rest overlap a road centre line in the data and are dropped. The map data has
+  no heights here, so floors are estimated from how built-up the block is (2–5 floors in Bilimora's
+  core, 1–2 in the villages). Shops face the road on state highways and district roads.
+- **Roads:** 315 km, every street and lane. OpenStreetMap has no measured widths for them, so
+  widths follow Indian Roads Congress standards: state highway 9.5 m, district road 6.5 m,
+  village lane 4 m.
+- **Rebuild:** `python3 tools/realmap/extract.py` then `python3 tools/realmap/build.py amalsad`
+  writes `src/data/real/amalsad.json`.
+
 ## The yard job (M2)
 
 You start in the depot, in front of a trailer. Back under it

@@ -29,6 +29,7 @@ import { TouchControls } from './ui/touch';
 import { MapView } from './ui/map';
 import { WheelSetup } from './ui/wheelsetup';
 import { WORLD } from './data/navsari';
+import { chosenMap, MAP_LABEL } from './ui/mapchoice';
 import { RoadGraph } from './world/route';
 import { edgeWalls, WorldStream } from './world/stream';
 import type { TileData, WorldIndex } from './world/tiles';
@@ -87,11 +88,13 @@ async function boot(): Promise<void> {
   const { renderer, backend } = made;
   // the Navsari map, or ?track for the M0 test track
   const onMap = !params.has('track');
+  // which map: ?map=amalsad, else the one picked on the map screen (Tab / 🗺)
+  const mapId = chosenMap(params);
   const low = quality.trees < 600;
   let index: WorldIndex | null = null;
   if (onMap) {
-    loading.textContent = 'Loading Navsari…';
-    [index] = await Promise.all([fetch('./tiles/navsari/index.json').then((r) => r.json() as Promise<WorldIndex>), loadSignFonts()]);
+    loading.textContent = `Loading ${MAP_LABEL[mapId]}…`;
+    [index] = await Promise.all([fetch(`./tiles/${mapId}/index.json`).then((r) => r.json() as Promise<WorldIndex>), loadSignFonts()]);
   }
   const { scene, sun } = onMap ? buildSky(quality, low ? 1100 : 1700) : buildScene(quality);
   const hud = new Hud(host, backend);
@@ -123,11 +126,11 @@ async function boot(): Promise<void> {
   let map: MapView | null = null;
   if (index) {
     view = new WorldView(scene, low ? 0.45 : 1, low ? 2 : 1);
-    const source = { tile: (tx: number, tz: number) => fetch(`./tiles/navsari/${tx}_${tz}.json`).then((r) => { if (!r.ok) throw new Error(String(r.status)); return r.json() as Promise<TileData>; }) };
+    const source = { tile: (tx: number, tz: number) => fetch(`./tiles/${mapId}/${tx}_${tz}.json`).then((r) => { if (!r.ok) throw new Error(String(r.status)); return r.json() as Promise<TileData>; }) };
     stream = new WorldStream(index, source, session.world, view, { render: low ? 1000 : 1600, physics: 450 });
     edgeWalls(session.world, index);
     const p0 = truck.pose();
-    await stream.preload(p0.x, p0.z, 700, (d, n) => { loading.textContent = `Loading Navsari… ${d}/${n}`; });
+    await stream.preload(p0.x, p0.z, 700, (d, n) => { loading.textContent = `Loading ${MAP_LABEL[mapId]}… ${d}/${n}`; });
     // build the views near the start before the first frame
     for (let k = 0; k < 12; k++) stream.update(p0.x, p0.z);
     map = new MapView(host, index);

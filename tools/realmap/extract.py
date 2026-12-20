@@ -2,7 +2,8 @@
 # rail, water, land, land use and building footprints) inside the map bounds from the public
 # Overture bucket on S3. Only the Parquet row groups whose bbox statistics overlap the bounds
 # are read, so each theme takes seconds. Needs: pip install pyarrow
-# Usage: python3 tools/realmap/extract.py   (writes tools/realmap/cache/*.parquet, git-ignored)
+# Usage: python3 tools/realmap/extract.py [theme ...]   (writes tools/realmap/cache/*.parquet,
+# git-ignored; with no themes, all of them)
 import os, sys, time
 from concurrent.futures import ThreadPoolExecutor
 import pyarrow as pa, pyarrow.compute as pc, pyarrow.fs as pafs, pyarrow.parquet as pq
@@ -11,7 +12,7 @@ import pyarrow as pa, pyarrow.compute as pc, pyarrow.fs as pafs, pyarrow.parquet
 W, S, E, N = 72.60, 20.72, 73.09, 21.23
 RELEASE = '2026-12-16.0'
 THEMES = {
-    'roads': ('transportation/type=segment', 'id,geometry,subtype,class,names,routes,road_flags,level_rules,connectors,access_restrictions'),
+    'roads': ('transportation/type=segment', 'id,geometry,subtype,class,subclass,names,routes,road_flags,road_surface,width_rules,level_rules,connectors,access_restrictions'),
     'buildings': ('buildings/type=building', 'id,geometry,height,num_floors,class,subtype'),
     'lu': ('base/type=land_use', 'id,geometry,subtype,class,names'),
     'water': ('base/type=water', 'id,geometry,subtype,class,names'),
@@ -61,7 +62,10 @@ def scan(path, cols):
 
 if __name__ == '__main__':
     os.makedirs(CACHE, exist_ok=True)
+    want = sys.argv[1:] or list(THEMES)
     for name, (theme, cols) in THEMES.items():
+        if name not in want:
+            continue
         t0 = time.time()
         cl = cols.split(',')
         with ThreadPoolExecutor(16) as ex:

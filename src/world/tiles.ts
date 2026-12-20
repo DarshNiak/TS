@@ -5,7 +5,7 @@
 // terrain heights and ground classes, the road pieces whose segments start in it, and
 // everything placed in it. The same tiles feed the renderer and the physics, so what you see
 // is what you hit. Deterministic. Runs in Node (the browser only reads tiles).
-import { WORLD, type Names } from '../data/navsari';
+import { activeMap, WORLD, type MapId, type Names } from '../data/navsari';
 import { Rng } from '../sim/rng';
 import { b64 } from './codec';
 import { fbm, hash1, realKm, SegmentGrid, smoothstep, type P2 } from './geo';
@@ -85,6 +85,8 @@ export interface TileData {
 
 export interface WorldIndex {
   v: number;
+  /** which map: 'navsari' (1:4) or 'amalsad' (1:1) */
+  map?: MapId;
   tile: number;
   scale: number;
   water: number;
@@ -112,10 +114,13 @@ const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 
 interface Props { buildings: number[][]; fill: number[][]; trees: number[][]; signs: Sign[]; boxes: Box[]; wires: number[][][] }
 
-let props: Props | null = null;
+const propsCache = new Map<MapId, Props>();
+/** Everything placed on the active map (built once per map). */
 export function getProps(): Props {
-  if (!props) props = makeProps(getWorld());
-  return props;
+  const id = activeMap().id;
+  let p = propsCache.get(id);
+  if (!p) propsCache.set(id, (p = makeProps(getWorld())));
+  return p;
 }
 
 function makeProps(w: World): Props {
@@ -208,9 +213,10 @@ function makeProps(w: World): Props {
     flush();
   }
 
-  // --- buildings along the streets: shops and houses where the real town is built up
   const rng = new Rng(9001);
-  for (const road of w.roads) {
+  if (w.footprints.length) placeFootprints();
+  // --- buildings along the streets: shops and houses where the real town is built up
+  else for (const road of w.roads) {
     if (road.id === 'depot-lane') continue;
     const len = road.s[road.s.length - 1];
     for (const side of [1, -1]) {
@@ -245,7 +251,7 @@ function makeProps(w: World): Props {
   }
   // --- the blocks behind: filled as densely as the real town, lined up with the nearest street
   const b = w.bounds;
-  for (let gx = b.x0; gx < b.x1; gx += 11) for (let gz = b.z0; gz < b.z1; gz += 11) {
+  if (!w.footprints.length) for (let gx = b.x0; gx < b.x1; gx += 11) for (let gz = b.z0; gz < b.z1; gz += 11) {
     const x = gx + rng.range(-2.5, 2.5), z = gz + rng.range(-2.5, 2.5);
     const dn = w.density(x, z);
     if (dn < 0.04 || rng.next() > 0.92 * smoothstep(0.04, 0.25, dn)) continue;
@@ -257,13 +263,59 @@ function makeProps(w: World): Props {
     place(solid ? buildings : fill, x, z, bw, bd, Math.max(1, floorsHere(x, z, rng) - (solid ? 0 : rng.int(0, 1))), rot, rng.int(0, 9) + (dn > 0.35 && floorsHere(x, z, rng) > 7 ? 16 * BUILDING_STYLE.tower : 0));
   }
   // --- industrial estates: big sheds
-  for (let gx = b.x0; gx < b.x1; gx += 46) for (let gz = b.z0; gz < b.z1; gz += 46) {
+  if (!w.footprints.length) for (let gx = b.x0; gx < b.x1; gx += 46) for (let gz = b.z0; gz < b.z1; gz += 46) {
     const x = gx + rng.range(-8, 8), z = gz + rng.range(-8, 8);
     if (w.landuse(x, z) !== LANDUSE.industry || rng.next() > 0.6) continue;
     const near = nearestRoad(x, z, 120);
     const rot = near ? headingOf(near.road.pts[near.i], near.road.pts[near.i + 1]) : 0;
     const bw = rng.range(22, 40), bd = rng.range(14, 26);
     if (siteClear(x, z, bw / 2, bd / 2, rot, VERGE + 4)) place(buildings, x, z, bw, bd, rng.range(1.8, 3.4), rot, rng.int(0, 9) + 16 * BUILDING_STYLE.shed);
+  }
+
+  /** 1:1 maps: every real building, where it stands. The road centre lines and the footprints
+   *  come from different surveys and can disagree by a few metres; a building that would stand
+   *  on the paving is moved back off it (up to 3.5 m), or left out if it cannot be. */
+  function placeFootprints() {
+    const intrusion = (x: number, z: number, hw: number, hd: number, rot: number) => {
+      const c = Math.cos(rot), sn = Math.sin(rot);
+      let worst = 0, push = { x: 0, z: 0 };
+      for (const [u, v] of [[0, 0], [1, 1], [1, -1], [-1, 1], [-1, -1], [1, 0], [-1, 0], [0, 1], [0, -1], [0.5, 1], [-0.5, 1], [0.5, -1], [-0.5, -1]]) {
+        const px = x + u * hw * c + v * hd * sn, pz = z - u * hw * sn + v * hd * c;
+        w.roadGrid.near(px, pz, 14, (r, i, t, d) => {
+          if (r.deck[i] && r.deck[i + 1]) return;
+          const over = r.prof.half + 0.4 - d;
+          if (over <= worst) return;
+          worst = over;
+          // away from the road: from the nearest point on its centre line towards the corner
+          const a = r.pts[i], bb = r.pts[i + 1];
+          const qx = a.x + (bb.x - a.x) * t, qz = a.z + (bb.z - a.z) * t;
+          const L = Math.hypot(px - qx, pz - qz);
+          push = L > 1e-3 ? { x: (px - qx) / L, z: (pz - qz) / L } : { x: x - qx, z: z - qz };
+        });
+      }
+      return { worst, push };
+    };
+    for (const f of w.footprints) {
+      let { x, z } = f;
+      const hw = f.w / 2, hd = f.d / 2;
+      for (let tries = 0; tries < 3; tries++) {
+        const { worst, push } = intrusion(x, z, hw, hd, f.rot);
+        if (worst <= 0) break;
+        const L = Math.hypot(push.x, push.z) || 1;
+        x += (push.x / L) * (worst + 0.05);
+        z += (push.z / L) * (worst + 0.05);
+      }
+      if (Math.hypot(x - f.x, z - f.z) > 3.5 || intrusion(x, z, hw, hd, f.rot).worst > 0) continue;
+      if (w.inYard(x, z, Math.hypot(hw, hd)) || w.waterDist(x, z) < 0) continue;
+      const c = Math.cos(f.rot), sn = Math.sin(f.rot);
+      let y0 = Infinity;
+      for (const [u, v] of [[1, 1], [1, -1], [-1, 1], [-1, -1], [0, 0]]) y0 = Math.min(y0, w.terrain(x + u * hw * c + v * hd * sn, z - u * hw * sn + v * hd * c));
+      rectCells(x, z, hw + 0.4, hd + 0.4, f.rot, (k) => { occ.add(k); });
+      const near = nearestRoad(x, z, 40);
+      const front = !!near && near.d < near.road.prof.half + 30;
+      const colour = Math.floor(hash1(Math.round(x * 3) * 7919 + Math.round(z * 3)) * 10) + 16 * f.style;
+      (front ? buildings : fill).push([r1(x), r1(z), r2(y0), r1(f.w), r1(f.d), r1(f.floors * 3.1 + 0.7), r2(f.rot), colour]);
+    }
   }
 
   // --- trees: roadside avenues, orchards, parks, palms by the sea, and trees scattered over the fields
@@ -522,8 +574,9 @@ function makeProps(w: World): Props {
 
   // --- Dandi: a salt-march memorial (an original design) near the beach
   {
-    const d = placeById.get('dandi')!;
+    const d = placeById.get('dandi');
     let at: P2 | null = null;
+    if (d)
     for (let r = 0; r < 600 && !at; r += 15) for (let k = 0; k < 12 && !at; k++) {
       const a = (k / 12) * Math.PI * 2;
       const x = d.x + Math.cos(a) * r, z = d.z + Math.sin(a) * r;
@@ -546,11 +599,13 @@ function makeProps(w: World): Props {
 
 const inTile = (x: number, z: number, tx: number, tz: number) => Math.floor(x / WORLD.tile) === tx && Math.floor(z / WORLD.tile) === tz;
 
-/** Props bucketed by tile (built once). */
-let byTile: Map<string, { buildings: number[][]; fill: number[][]; trees: number[][]; signs: Sign[]; boxes: Box[]; wires: number[][] }> | null = null;
+/** Props bucketed by tile (built once per map). */
+type TileProps = { buildings: number[][]; fill: number[][]; trees: number[][]; signs: Sign[]; boxes: Box[]; wires: number[][] };
+const byTileCache = new Map<MapId, Map<string, TileProps>>();
 function tileProps(tx: number, tz: number) {
+  let byTile = byTileCache.get(activeMap().id);
   if (!byTile) {
-    byTile = new Map();
+    byTileCache.set(activeMap().id, (byTile = new Map()));
     const pr = getProps();
     const get = (x: number, z: number) => {
       const k = `${Math.floor(x / WORLD.tile)},${Math.floor(z / WORLD.tile)}`;
@@ -675,7 +730,7 @@ export function makeIndex(): WorldIndex {
   const every = (pts: P2[], k: number) => pts.filter((_, i) => i % k === 0 || i === pts.length - 1).flatMap((p) => [r1(p.x), r1(p.z)]);
   const ring = (pts: P2[]) => pts.flatMap((p) => [Math.round(p.x), Math.round(p.z)]);
   return {
-    v: TILE_VERSION, tile: WORLD.tile, scale: WORLD.scale, water: WORLD.water, tiles: w.tiles, bounds: w.bounds,
+    v: TILE_VERSION, map: w.map, tile: WORLD.tile, scale: WORLD.scale, water: WORLD.water, tiles: w.tiles, bounds: w.bounds,
     places: w.places.map((p) => ({ id: p.id, n: p.names, kind: p.kind, x: r1(p.x), z: r1(p.z), r: p.radius })),
     roads: w.roads.map((r) => ({ id: r.id, cls: r.cls, ref: r.ref, n: r.names, half: r.prof.half, p: every(r.pts, r.cls === 'lane' ? 4 : 2), from: r.from, to: r.to })),
     sea: w.sea.map(ring), lakes: w.water.map(ring), rail: w.rail.map((l) => every(l, 4)),

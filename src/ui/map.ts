@@ -2,6 +2,7 @@
 // with their Gujarati names, the depot, and the truck. Plus the place line at the top of the
 // screen: which road you are on and the nearest town.
 import type { WorldIndex } from '../world/tiles';
+import { MAP_IDS, MAP_LABEL, MAP_SCALE, switchMap } from './mapchoice';
 
 export class MapView {
   private el: HTMLElement;
@@ -15,8 +16,17 @@ export class MapView {
     this.el = document.createElement('div');
     this.el.id = 'map';
     this.el.hidden = true;
-    this.el.innerHTML = '<div class="card"><h2>South Gujarat · દક્ષિણ ગુજરાત</h2><canvas></canvas><p>Tab or 🗺 to close · map scale 1:4, signs show real km · map data © OpenStreetMap contributors, Overture Maps</p></div>';
+    const cur = index.map ?? 'navsari';
+    const scale = index.scale >= 1 ? 'true size 1:1, every building from the map data' : `map scale 1:${Math.round(1 / index.scale)}, signs show real km`;
+    const tabs = MAP_IDS.map((id) => `<button class="maptab ${id === cur ? 'on' : ''}" data-map="${id}">${MAP_LABEL[id]} <small>${MAP_SCALE[id]}</small></button>`).join('');
+    this.el.innerHTML = `<div class="card"><h2>South Gujarat · દક્ષિણ ગુજરાત</h2><div class="maptabs">${tabs}</div><canvas></canvas><p>Tab or 🗺 to close · ${scale} · map data © OpenStreetMap contributors, Overture Maps</p></div>`;
     this.cv = this.el.querySelector('canvas')!;
+    for (const b of this.el.querySelectorAll<HTMLButtonElement>('button.maptab')) {
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (b.dataset.map !== cur) switchMap(b.dataset.map as typeof cur);
+      });
+    }
     this.el.addEventListener('click', () => this.toggle());
     host.appendChild(this.el);
     this.place = document.createElement('div');

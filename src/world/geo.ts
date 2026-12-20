@@ -6,12 +6,12 @@ import { WORLD, type LatLon } from '../data/navsari';
 export interface P2 { x: number; z: number }
 
 const M_PER_DEG_LAT = 110574;
-const M_PER_DEG_LON = 111320 * Math.cos((WORLD.origin[0] * Math.PI) / 180);
 
-/** Latitude/longitude to game metres (x east, z south), scaled down by WORLD.scale. */
+/** Latitude/longitude to game metres (x east, z south) around the active map's origin, scaled by WORLD.scale. */
 export function project([lat, lon]: LatLon): P2 {
+  const o = WORLD.origin, mPerDegLon = 111320 * Math.cos((o[0] * Math.PI) / 180);
   return {
-    x: (lon - WORLD.origin[1]) * M_PER_DEG_LON * WORLD.scale,
+    x: (lon - o[1]) * mPerDegLon * WORLD.scale,
     z: -(lat - WORLD.origin[0]) * M_PER_DEG_LAT * WORLD.scale,
   };
 }

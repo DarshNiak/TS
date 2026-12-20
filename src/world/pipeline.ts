@@ -1,13 +1,13 @@
-// World pipeline, stage 1: from real map data (src/data/real/navsari.json, made by
+// World pipeline, stage 1: from real map data (src/data/real/<map>.json, made by
 // tools/realmap from Overture Maps / OpenStreetMap) to a finished road network and terrain
-// model at 1:4. Roads are projected, their corners rounded to a radius a truck can take, joined
+// model, at the active map's scale (see src/data/navsari.ts). Roads are projected, their corners rounded to a radius a truck can take, joined
 // at junction nodes, and raised onto bridges where they cross water. The terrain is a function
 // of position: a low coastal plain, the sea, rivers and ponds carved below the water line,
 // flattened corridors under the roads, the depot and the port. Deterministic: the same data
 // gives the same world. Runs in Node only (the build, the dev server and tests); the browser
 // gets the finished tiles. Stage 2 (src/world/tiles.ts) cuts this into 1 km tiles.
 import { readFileSync } from 'node:fs';
-import { BOUNDS, PLACES, TOLL, WORLD, type LatLon, type Names, type PlaceSrc, type RoadClass } from '../data/navsari';
+import { activeMap, WORLD, type LatLon, type MapId, type Names, type PlaceSrc, type RoadClass } from '../data/navsari';
 import { YARD } from '../data/yard';
 import { unb64 } from './codec';
 import { fbm, lengths, lerp, nearestOnLine, project, resample, SegmentGrid, smoothstep, type P2 } from './geo';
@@ -63,7 +63,20 @@ export interface Place extends PlaceSrc { x: number; z: number }
 /** Land use classes from the data. */
 export const LANDUSE = { none: 0, industry: 1, commerce: 2, park: 3, trees: 4 } as const;
 
+/** A real building footprint (one of its fitted rectangles), in game metres. */
+export interface Footprint {
+  x: number; z: number; w: number; d: number; rot: number;
+  /** estimated storeys (sheds: a height in storeys) */
+  floors: number;
+  /** 0 house, 1 shop, 2 shed (see BUILDING_STYLE in tiles.ts) */
+  style: number;
+}
+
 export interface World {
+  /** which map this is */
+  map: MapId;
+  /** real building footprints (1:1 maps); empty where buildings follow the town density */
+  footprints: Footprint[];
   places: Place[];
   roads: Road[];
   nodes: Node[];
@@ -113,13 +126,17 @@ interface RealData {
   water: number[][][];
   landuse: Record<string, number[][][]>;
   buildings: { cell: number; nx: number; nz: number; north: number; west: number; cover: string; floors: string };
+  /** 1:1 maps: footprint rectangles, 7 numbers each: Δlat, Δlon (1/q degrees), w, d (dm), rot (mrad), floors × 10, style */
+  footprints?: number[];
 }
 
-let cached: World | null = null;
-/** The finished world (built once). */
+const cached = new Map<MapId, World>();
+/** The finished world of the active map (built once per map). */
 export function getWorld(): World {
-  if (!cached) cached = buildWorld(JSON.parse(readFileSync('src/data/real/navsari.json', 'utf8')) as RealData);
-  return cached;
+  const id = activeMap().id;
+  let w = cached.get(id);
+  if (!w) cached.set(id, (w = buildWorld(JSON.parse(readFileSync(`src/data/real/${id}.json`, 'utf8')) as RealData)));
+  return w;
 }
 
 // ------------------------------------------------------------------ decoding
@@ -307,6 +324,8 @@ function sdf(rings: P2[][], x0: number, z0: number, cell: number, nx: number, nz
 
 function buildWorld(data: RealData): World {
   const Q = data.q;
+  const MAP = activeMap();
+  const BOUNDS = MAP.bounds;
   const b0 = project([BOUNDS.north, BOUNDS.west]), b1 = project([BOUNDS.south, BOUNDS.east]);
   const bounds = { x0: b0.x, x1: b1.x, z0: b0.z, z1: b1.z };
   const dep = project(data.depot);
@@ -541,7 +560,7 @@ function buildWorld(data: RealData): World {
   };
 
   // ---- places, and the nodes routes to them end at ----
-  const places: Place[] = PLACES.map((p) => ({ ...p, ...project(p.at) }));
+  const places: Place[] = MAP.places.map((p) => ({ ...p, ...project(p.at) }));
   const alias: Record<string, string> = { depot: 'depot' };
   for (const p of places) {
     let best: Node | null = null, bd = Infinity;
@@ -549,7 +568,11 @@ function buildWorld(data: RealData): World {
       const d = Math.hypot(n.x - p.x, n.z - p.z);
       if (d >= bd) continue;
       if (p.beyondKm) {
-        if (n.kind === 'edge' && byId.get(n.arms[0].road)!.cls === 'nh') { best = n; bd = d; }
+        // the map edge nearest the place, on its biggest road there (the NH where it has one)
+        if (n.kind !== 'edge') continue;
+        const cls = byId.get(n.arms[0].road)!.cls;
+        const hasNh = nodes.some((m) => m.kind === 'edge' && byId.get(m.arms[0].road)!.cls === 'nh');
+        if (hasNh ? cls === 'nh' : cls !== 'lane') { best = n; bd = d; }
       } else if (n.kind === 'junction' && n.arms.length >= 3 && n.arms.some((a) => byId.get(a.road)!.cls !== 'lane')) { best = n; bd = d; }
     }
     if (best) alias[p.id] = best.id;
@@ -572,7 +595,8 @@ function buildWorld(data: RealData): World {
   };
 
   // ---- Hazira port: a paved yard on the shore near the port, clear of roads ----
-  const port = findPort(places.find((p) => p.id === 'hazira')!, coastDist, waterDist, roadGrid, baseHeight);
+  const portPlace = MAP.port ? places.find((p) => p.id === MAP.port) : undefined;
+  const port = portPlace ? findPort(portPlace, coastDist, waterDist, roadGrid, baseHeight) : null;
   const portDist = (x: number, z: number) => {
     if (!port) return Infinity;
     const dx = x - port.x, dz = z - port.z;
@@ -583,7 +607,8 @@ function buildWorld(data: RealData): World {
 
   // ---- toll plaza on NH 48: the sample nearest the real plaza, clear of junctions ----
   let toll: World['toll'] = null;
-  {
+  const TOLL = MAP.toll;
+  if (TOLL) {
     const tp = project(TOLL.at);
     let bd = 1500;
     for (const r of roads) {
@@ -673,7 +698,20 @@ function buildWorld(data: RealData): World {
     return Math.abs(a / 2) > minArea;
   });
 
+  // ---- real building footprints (1:1 maps) ----
+  const footprints: Footprint[] = [];
+  if (data.footprints) {
+    const f = data.footprints;
+    let lat = 0, lon = 0;
+    for (let k = 0; k < f.length; k += 7) {
+      lat += f[k]; lon += f[k + 1];
+      const p = project([lat / Q, lon / Q]);
+      footprints.push({ x: p.x, z: p.z, w: (f[k + 2] / 10) * WORLD.scale, d: (f[k + 3] / 10) * WORLD.scale, rot: f[k + 4] / 1000, floors: f[k + 5] / 10, style: f[k + 6] });
+    }
+  }
+
   return {
+    map: MAP.id, footprints,
     places, roads, nodes, rail: data.rail.map((p) => resample(decode(p, Q), 8)),
     sea: outline(sea, 6, 4000), water: outline(inland, 3, 300),
     port, toll, bounds, tiles, alias,
