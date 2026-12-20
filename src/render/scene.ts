@@ -45,10 +45,31 @@ export interface GameScene {
   sun: THREE.DirectionalLight;
 }
 
+/** The sky as an equirectangular gradient: deep blue overhead fading to the haze colour at the
+ * horizon (the same colour as the fog, so distant scenery melts into it). */
+function skyGradient(): THREE.Texture {
+  const c = document.createElement('canvas');
+  c.width = 4; c.height = 256;
+  const g = c.getContext('2d')!;
+  const grad = g.createLinearGradient(0, 0, 0, 256);
+  const hz = '#' + SKY.toString(16).padStart(6, '0');
+  grad.addColorStop(0, '#2f6cc0');
+  grad.addColorStop(0.32, '#5a92d6');
+  grad.addColorStop(0.43, '#93bbe6');
+  grad.addColorStop(0.48, hz);
+  grad.addColorStop(0.5, hz);
+  grad.addColorStop(1, '#c9d5db');
+  g.fillStyle = grad; g.fillRect(0, 0, 4, 256);
+  const t = new THREE.CanvasTexture(c);
+  t.mapping = THREE.EquirectangularReflectionMapping;
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
 /** Sky colour, haze, and the sun with a shadow box that follows the truck. */
 export function buildSky(quality: { shadowSize: number }, fogFar = 1400): GameScene {
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(SKY);
+  scene.background = skyGradient();
   scene.fog = new THREE.Fog(SKY, fogFar * 0.2, fogFar);
 
   scene.add(new THREE.HemisphereLight(0xdfeeff, 0x6b5a3a, 1.1));

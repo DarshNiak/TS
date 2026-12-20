@@ -28,6 +28,16 @@ const GROUND_COLOURS: [number, number, number][] = [
 
 const BUILDING_COLOURS = [0xf1e9d8, 0xe8d3b0, 0xd9e3e8, 0xf2d7c4, 0xc9d8b8, 0xe9c9a0, 0xf4f1ea, 0xd8c0d8, 0xb8d0e0, 0xe0b8a0].map((c) => new THREE.Color(c));
 const WHITE = new THREE.Color(1, 1, 1);
+
+/** Which of the 16 shopfronts a bay shows: an integer hash, so neighbours rarely repeat. */
+function shopCell(b: number, side: number, bay: number): number {
+  let h = Math.imul(b + 1, 0x9e3779b1) ^ Math.imul(side * 31 + bay + 7, 0x85ebca6b);
+  h ^= h >>> 15; h = Math.imul(h, 0xc2b2ae35); h ^= h >>> 13;
+  return (h >>> 0) % 16;
+}
+
+const GRASS_PATCH: [number, number, number] = [0.42, 0.47, 0.29];
+const PACKED_EARTH: [number, number, number] = [0.38, 0.33, 0.27];
 const SHED_COLOURS = [0xb8bcc0, 0x8fa3b8, 0xc9c2b0, 0x9aa89a].map((c) => new THREE.Color(c));
 const TOWER_COLOURS = [0xdfe6ea, 0xc8d6e0, 0xeae2d4, 0xd4dcd8].map((c) => new THREE.Color(c));
 const CONTAINER_COLOURS = [0x8a2b2b, 0x1f4e8c, 0x1f7a73, 0xd8742a, 0x7d7d7d, 0x2f6b34, 0xe8e4da, 0xd8b028].map((c) => new THREE.Color(c));
@@ -62,12 +72,16 @@ function medianTexture(): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = 64; c.height = 8;
   const g = c.getContext('2d')!;
-  g.fillStyle = '#5f7a3c'; g.fillRect(0, 0, 64, 8);
+  g.fillStyle = '#56693a'; g.fillRect(0, 0, 64, 8);
   g.fillStyle = '#e8c23a'; g.fillRect(0, 0, 5, 8); g.fillRect(59, 0, 5, 8);
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
   return t;
 }
+
+const lin = (c: number) => Math.pow(Math.max(0, c), 2.2);
+const smooth01 = (a: number, b: number, v: number) => { const t = Math.max(0, Math.min(1, (v - a) / (b - a))); return t * t * (3 - 2 * t); };
+const mix3 = (a: [number, number, number], b: [number, number, number], t: number): [number, number, number] => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 
 /** Shopfronts, a 4×4 atlas: a painted signboard over a shop that is open (goods inside) or shuttered. */
 const SHOP_WORDS: [string, string][] = [
@@ -181,7 +195,8 @@ function treeGeometries() {
   const palmCrown = mergeGeometries(fronds)!.translate(0, 7.5, 0);
   const orchardTrunk = new THREE.CylinderGeometry(0.12, 0.18, 1.4, 5).translate(0, 0.7, 0);
   const orchardCrown = new THREE.IcosahedronGeometry(1.9, 1).scale(1, 0.85, 1).translate(0, 2.6, 0);
-  return { trunk, crown, palmTrunk, palmCrown, orchardTrunk, orchardCrown };
+  const shrub = new THREE.IcosahedronGeometry(0.75, 1).scale(1.1, 0.85, 1.1).translate(0, 0.75, 0);
+  return { trunk, crown, palmTrunk, palmCrown, orchardTrunk, orchardCrown, shrub };
 }
 
 export class WorldView implements TileView {
@@ -303,8 +318,14 @@ export class WorldView implements TileView {
       uv.set([x / 6, z / 6], k * 2);
       let c = GROUND_COLOURS[gr[src]] ?? GROUND_COLOURS[0];
       if (y < WORLD.water + 0.3) c = GROUND_COLOURS[7];
+      else if (gr[src] === 5 || gr[src] === 4) {
+        // town ground and verges: weedy grass patches and darker packed earth, not bare sand
+        const g = smooth01(0.5, 0.75, noise2(x / 19, z / 19, 11)), e = smooth01(0.4, 0.7, noise2(x / 9 + 40, z / 9, 5));
+        c = mix3(mix3(c, PACKED_EARTH, e * 0.7), GRASS_PATCH, g * 0.75);
+      }
       const v = 0.86 + 0.22 * noise2(x / 37, z / 37, 3) + 0.06 * (hash1(Math.round(x * 7 + z * 13)) - 0.5);
-      col.set([c[0] * v, c[1] * v, c[2] * v], k * 3);
+      // the palette is written in sRGB; vertex colours are linear
+      col.set([lin(c[0] * v), lin(c[1] * v), lin(c[2] * v)], k * 3);
     }
     void step;
     const idx = new Uint32Array(cells * cells * 6);
@@ -361,7 +382,7 @@ export class WorldView implements TileView {
           for (let bi = 0; bi < bays; bi++) {
             const t0 = bi / bays, t1 = (bi + 1) / bays;
             const ua = u0 + (u1 - u0) * t0, ub = u0 + (u1 - u0) * t1, va = v0 + (v1 - v0) * t0, vb = v0 + (v1 - v0) * t1;
-            const cell = Math.floor(hash1(k * 7 + si * 13 + bi) * 16);
+            const cell = shopCell(k / 8, si, bi);
             const cu = (cell % 4) / 4, cv = Math.floor(cell / 4) / 4;
             quad([P(ua, va, base), P(ub, vb, base), P(ub, vb, top), P(ua, va, top)], [[cu, cv], [cu + 0.25, cv], [cu + 0.25, cv + 0.25], [cu, cv + 0.25]], WHITE, idxS);
           }
@@ -399,7 +420,7 @@ export class WorldView implements TileView {
 
   private plantTrees(t: TileData, root: THREE.Group): void {
     const tr = t.trees;
-    const kinds: { m: THREE.Matrix4; c: THREE.Color }[][] = [[], [], []];
+    const kinds: { m: THREE.Matrix4; c: THREE.Color }[][] = [[], [], [], []];
     const q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
     for (let k = 0; k < tr.length; k += 5) {
       if (this.treeShare < 1 && hash1(k, 3) > this.treeShare) continue;
@@ -407,7 +428,10 @@ export class WorldView implements TileView {
       q.setFromAxisAngle(up, hash1(k) * Math.PI * 2);
       const m = new THREE.Matrix4().compose(new THREE.Vector3(x, y - 0.1, z), q, new THREE.Vector3(s, s, s));
       const g = 0.75 + 0.4 * hash1(k, 5);
-      const c = kind === 2 ? new THREE.Color(0.2 * g, 0.36 * g, 0.14 * g) : new THREE.Color(0.25 * g, 0.42 * g, 0.18 * g);
+      // oleanders: dark green, every few in flower (pink, white or red)
+      const bloom = [[0.85, 0.35, 0.55], [0.9, 0.85, 0.85], [0.75, 0.2, 0.25]][Math.floor(hash1(k, 9) * 3)];
+      const c = kind === 3 ? (hash1(k, 8) < 0.3 ? new THREE.Color(bloom[0] * g, bloom[1] * g, bloom[2] * g) : new THREE.Color(0.14 * g, 0.3 * g, 0.12 * g))
+        : kind === 2 ? new THREE.Color(0.2 * g, 0.36 * g, 0.14 * g) : new THREE.Color(0.25 * g, 0.42 * g, 0.18 * g);
       kinds[kind].push({ m, c });
     }
     const make = (geo: THREE.BufferGeometry, mat: THREE.Material, list: { m: THREE.Matrix4; c: THREE.Color }[], tint: boolean) => {
@@ -425,6 +449,7 @@ export class WorldView implements TileView {
     make(T.palmCrown, this.mats.palm, kinds[1], false);
     make(T.orchardTrunk, this.mats.trunk, kinds[2], false);
     make(T.orchardCrown, this.mats.leaves, kinds[2], true);
+    make(T.shrub, this.mats.leaves, kinds[3], true);
   }
 
   /** Overhead power lines: concrete poles with a cross-arm, three sagging wires between them. */

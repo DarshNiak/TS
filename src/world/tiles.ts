@@ -279,6 +279,19 @@ function makeProps(w: World): Props {
     rectCells(x, z, 1, 1, 0, (k) => { occ.add(k); });
     trees.push([r1(x), r2(w.terrain(x, z)), r1(z), r2(scale), kind]);
   };
+  // oleander shrubs along the NH median, gapped at junctions and on bridges
+  const rngM = new Rng(4242);
+  for (const road of w.roads) {
+    if (!road.prof.divided) continue;
+    for (let i = 1; i < road.pts.length - 1; i++) {
+      if (road.deck[i] || rngM.next() < 0.1) continue;
+      const p = road.pts[i];
+      if (!nodeClear(p.x, p.z, road.prof.half + 6)) continue;
+      const along = rngM.range(-1.5, 1.5), h = headingOf(road.pts[i], road.pts[i + 1]);
+      const x = p.x + Math.cos(h) * along, z = p.z - Math.sin(h) * along;
+      trees.push([r1(x), r2(road.y[i]), r1(z), r2(rngM.range(0.75, 1.15)), 3]);
+    }
+  }
   for (const road of w.roads) {
     if (RANK[road.cls] < RANK.sh) continue;
     for (const side of [1, -1]) for (let i = 0; i < road.pts.length - 1; i += 3 + (i % 2)) {
