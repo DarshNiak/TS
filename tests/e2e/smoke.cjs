@@ -93,10 +93,12 @@ async function yard(browser) {
   while (Date.now() - t0 < 60000) {
     j = await job();
     if (j.coupleDistance >= 0 && j.coupleDistance < 0.4 && Math.abs(j.speed) < 0.5) break;
-    const want = Math.min(1.6, 0.35 * j.coupleDistance + 0.15);
+    // gentle near the trailer: on slow software-rendered frames each poll can be half a second apart
+    const want = Math.min(1.4, 0.2 * j.coupleDistance + 0.1);
+    if (process.env.E2E_TRACE) console.log('       yard', ((Date.now() - t0) / 1000).toFixed(1), j.coupleDistance.toFixed(2), j.speed.toFixed(2), held);
     const back = -j.speed; // reversing speed
     if (j.coupleDistance < 0.35) await hold('KeyW');
-    else await hold(back < want ? 'KeyS' : back > want + 0.3 ? 'KeyW' : '');
+    else await hold(back < want ? 'KeyS' : back > want + 0.2 ? 'KeyW' : '');
     await page.waitForTimeout(60);
   }
   await hold('KeyW');
@@ -148,15 +150,16 @@ async function world(browser) {
     await page.waitForTimeout(1000);
     ({ w, t } = await page.evaluate(() => ({ w: { ...window.__rte.world }, t: { ...window.__rte.truck } })));
     top = Math.max(top, t.kmh);
-    dist = Math.hypot(t.x - start.x, t.z - start.z);
+    dist += Math.hypot(t.x - start.x, t.z - start.z); // driven along the road, polled each second
+    start = t;
     if (shot === 0 && t.kmh > 70) { await page.screenshot({ path: path.join(out, 'world-drive.png') }); shot = 1; }
     if (!w.autopilot) break;
   }
   await page.screenshot({ path: path.join(out, 'world-end.png') });
   const place = await page.locator('#place').textContent();
-  console.log(`     world: top ${top.toFixed(0)} km/h, ${dist.toFixed(0)} m from the depot in ${((Date.now() - t0) / 1000).toFixed(0)} s, tiles ${w.physics} solid / ${w.views} drawn, misses ${w.misses}, slowest tile ${w.worstBuildMs} ms, at "${place}"`);
+  console.log(`     world: top ${top.toFixed(0)} km/h, ${dist.toFixed(0)} m driven in ${((Date.now() - t0) / 1000).toFixed(0)} s, tiles ${w.physics} solid / ${w.views} drawn, misses ${w.misses}, slowest tile ${w.worstBuildMs} ms, at "${place}"`);
   if (!(top > 70)) fail.push(`world: autopilot top speed ${top.toFixed(0)} km/h`);
-  if (!(dist > 500)) fail.push(`world: only ${dist.toFixed(0)} m driven`);
+  if (!(dist > 800)) fail.push(`world: only ${dist.toFixed(0)} m driven`);
   if (w.misses !== 0) fail.push(`world: ${w.misses} frames with a missing tile under the truck`);
   if (errors.length) fail.push('world page errors: ' + errors.join(' | '));
   console.log(`${fail.length ? 'FAIL' : 'ok  '} world`);
@@ -227,6 +230,18 @@ async function phone(browser) {
   await page.locator('#touch [data-a="parking"]').tap();
   const gas = await centre('#touch .accel'), wheel = await centre('#touch .wheel');
   const cdp = await ctx.newCDPSession(page);
+  // heading turned so far, unwrapped: a fast turn can pass ±π between polls of the final value
+  const turnWatch = () => {
+    let last = null, total = 0;
+    return async () => {
+      const h = await page.evaluate(() => window.__rte.truck.heading);
+      if (last !== null) total += Math.atan2(Math.sin(h - last), Math.cos(h - last));
+      if (process.env.E2E_TRACE) console.log("       h", h.toFixed(3), total.toFixed(3));
+      last = h;
+      return total;
+    };
+  };
+  const pollTurn = async (watch, ms) => { const t0 = Date.now(); let a = await watch(); while (Date.now() - t0 < ms) { await page.waitForTimeout(100); a = await watch(); } return a; };
   const touch = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map((p, i) => ({ x: p.x, y: p.y, id: p.id ?? i })) });
   await touch('touchStart', [{ ...gas, id: 1 }]);
   await page.waitForTimeout(6000);
@@ -236,15 +251,17 @@ async function phone(browser) {
   if (lockText !== '720°') fail.push(`phone: wheel lock button reads ${lockText}, not 720°`);
   const rimR = (await page.locator('#touch .wheel').boundingBox()).width * 0.4;
   const rim = (deg) => ({ x: wheel.x + rimR * Math.cos(deg * Math.PI / 180), y: wheel.y + rimR * Math.sin(deg * Math.PI / 180), id: 2 });
+  const wheelTurn = turnWatch();
+  await wheelTurn();
   await touch('touchStart', [{ ...gas, id: 1 }, rim(-90)]);
-  for (let i = 1; i <= 10; i++) { await touch('touchMove', [{ ...gas, id: 1 }, rim(-90 - i * 15)]); await page.waitForTimeout(40); }
-  await page.waitForTimeout(3000);
+  for (let i = 1; i <= 10; i++) { await touch('touchMove', [{ ...gas, id: 1 }, rim(-90 - i * 15)]); await wheelTurn(); await page.waitForTimeout(40); }
+  const wheelTurned = await pollTurn(wheelTurn, 3000);
   await page.screenshot({ path: path.join(out, 'phone-drive.png') });
   const turned = await page.evaluate(() => ({ ...window.__rte.truck }));
   await touch('touchEnd', []);
-  console.log(`     phone: ${straight.kmh.toFixed(1)} km/h, heading ${straight.heading.toFixed(2)} → ${turned.heading.toFixed(2)} after steering left`);
+  console.log(`     phone: ${straight.kmh.toFixed(1)} km/h, heading ${straight.heading.toFixed(2)} → ${turned.heading.toFixed(2)} (turned ${wheelTurned.toFixed(2)} rad) after steering left`);
   if (!(straight.kmh > 10)) fail.push(`phone: truck did not drive off (${straight.kmh.toFixed(1)} km/h)`);
-  if (!(turned.heading - straight.heading > 0.15)) fail.push('phone: wheel did not steer left');
+  if (!(wheelTurned > 0.15)) fail.push('phone: wheel did not steer left');
   // tilt steering: switch it on, hold the phone level, then turn it 15° left with the gas held
   await page.locator('#touch [data-a="reset"]').tap();
   await page.locator('#touch [data-a="parking"]').tap(); // reset sets the parking brake
@@ -262,13 +279,16 @@ async function phone(browser) {
   await touch('touchStart', [{ ...gas, id: 1 }]);
   await page.waitForTimeout(4000);
   const tiltStart = await page.evaluate(() => ({ ...window.__rte.truck }));
-  for (let i = 0; i < 40; i++) { await orient(15); await page.waitForTimeout(50); }
+  const tiltTurn = turnWatch();
+  await tiltTurn();
+  for (let i = 0; i < 40; i++) { await orient(15); await page.waitForTimeout(50); if (i % 4 === 3) await tiltTurn(); }
+  const tiltTurned = await tiltTurn();
   const tiltEnd = await page.evaluate(() => ({ ...window.__rte.truck }));
   await touch('touchEnd', []);
   const tiltOn = await page.locator('#touch [data-a="tilt"].lit').count();
-  console.log(`     tilt: on=${tiltOn === 1}, heading ${tiltStart.heading.toFixed(2)} → ${tiltEnd.heading.toFixed(2)} with the phone turned 15° left`);
+  console.log(`     tilt: on=${tiltOn === 1}, ${tiltStart.kmh.toFixed(1)} → ${tiltEnd.kmh.toFixed(1)} km/h, heading ${tiltStart.heading.toFixed(2)} → ${tiltEnd.heading.toFixed(2)} (turned ${tiltTurned.toFixed(2)} rad) with the phone turned 15° left`);
   if (tiltOn !== 1) fail.push('phone: tilt did not switch on');
-  if (!(tiltEnd.heading - tiltStart.heading > 0.1)) fail.push('phone: tilt did not steer left');
+  if (!(tiltTurned > 0.1)) fail.push('phone: tilt did not steer left');
   await page.setViewportSize({ width: 412, height: 839 });
   await page.waitForTimeout(800);
   await page.screenshot({ path: path.join(out, 'phone-portrait.png') });

@@ -20,7 +20,7 @@ export interface Route {
 }
 
 /** How much longer a metre of each road class feels (slower roads cost more). */
-const COST: Record<RoadClass, number> = { nh: 1, major: 1.2, sh: 1.3, town: 1.8, lane: 3 };
+const COST: Record<RoadClass, number> = { nh: 1, major: 1.2, sh: 1.3, town: 1.8, lane: 8 };
 
 const pairs = (p: number[]): P2[] => {
   const out: P2[] = [];
