@@ -214,7 +214,7 @@ def make_sheet(c, r):
     g.rectangle([sx, fy + 10, sx + sb / 2, fy + 30], fill=(0, 0, 0)); g.rectangle([sx + sb / 2, fy + 10, sx + sb, fy + 30], outline=(0, 0, 0), width=3)
     g.text((sx - 10, fy + 40), '0', font=font(32), fill=(0, 0, 0)); g.text((sx + sb - 50, fy + 40), '50 m', font=font(32), fill=(0, 0, 0))
     g.text((sx - 420, fy + 4), '▲ north is up', font=font(36, True), fill=(0, 0, 0))
-    g.text((MARGIN, fy + 66), 'Map data © OpenStreetMap contributors, Overture Maps; buildings: Google Open Buildings 2.5D; trees © Meta and WRI; RTE Truck Simulator', font=font(28), fill=(110, 110, 110))
+    g.text((MARGIN, fy + 66), 'Map data © OpenStreetMap contributors, Overture Maps; buildings: Google Open Buildings v3 and 2.5D; trees © Meta and WRI; RTE Truck Simulator', font=font(28), fill=(110, 110, 110))
     return sid, im, {'x0': x0, 'z0': z0, 'ppm': ppm, 'map_px': [mx0, my0, mx1, my1], 'size': [W, H]}
 
 

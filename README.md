@@ -41,11 +41,14 @@ What is real and what is estimated:
   164 km of village lanes, with the bridges over the Kaveri and the Ambika's creeks. Map data has no
   measured widths here, so widths follow Indian Roads Congress standards: state highway 9.5 m,
   district road 6.5 m, village lane 4 m.
-- **Buildings (real footprints, measured heights):** 30,426 buildings as about 34,000 boxes, each
-  where it stands (L-shapes and courtyards split into up to four boxes; a footprint that overlaps a
-  road in the data is moved back up to 3.5 m or left out). 29,512 come from the footprint data;
-  914 more that Google's 2023 building map sees and the footprints miss are added from its
-  outlines. Heights are measured for 24,652 of them (Google Open Buildings 2.5D, mid-2023,
+- **Buildings (real footprints, measured heights):** 31,504 buildings as about 36,500 boxes, each
+  where it stands (L-shapes and courtyards split into up to six boxes). The outlines are Google
+  Open Buildings v3, traced by Google from its satellite images (CC BY 4.0, confidence 0.7 and up,
+  or lower where the 2023 height map sees a building there); 330 more that only the 2023 height
+  map sees are added from its outlines. Where a building reaches onto a road (the game's roads are
+  standard widths, often wider than the real lane), the side facing the road is cut back to the
+  road edge; only one that would be too thin is moved back up to 3.5 m, or left out.
+  Heights are measured for 26,904 of them (Google Open Buildings 2.5D, mid-2023,
   0.5 m grid); the rest are estimated from how built-up the block is. A single-storey house
   whose roof shows redder than the ground around it on the satellite image gets a clay-tile roof
   (a best guess: a satellite pixel is 10 m). Shops face the state highways and town roads.
@@ -83,8 +86,8 @@ How it is made:
    truck, meshes out to the haze (1.6 km, 1 km on phones).
 
 Credits: map data © OpenStreetMap contributors, available under the Open Database License
-(ODbL), and other Overture Maps sources; building heights from Google Open Buildings 2.5D
-Temporal (CC BY 4.0); tree canopy height © Meta and World Resources Institute (CC BY 4.0), from
+(ODbL), and other Overture Maps sources; building outlines from Google Open Buildings v3 and
+heights from Google Open Buildings 2.5D Temporal (both CC BY 4.0); tree canopy height © Meta and World Resources Institute (CC BY 4.0), from
 Maxar imagery; land cover © ESA WorldCover project 2021 (CC BY 4.0);
 contains modified Copernicus Sentinel data 2025; Copernicus DEM © DLR e.V. 2010–2014 and © Airbus
 Defence and Space GmbH 2014–2018, provided under COPERNICUS by the European Union and ESA.

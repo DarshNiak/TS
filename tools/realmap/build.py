@@ -612,8 +612,8 @@ def largest_rect(m):
 
 
 def fit_rects(p):
-    """a footprint as up to four rectangles (cx, cz, w, d, rot): its own rectangle when it is
-    one, else the biggest rectangles inside it until nine tenths of it is covered"""
+    """a footprint as up to six rectangles (cx, cz, w, d, rot): its own rectangle when it is
+    one, else the biggest rectangles inside it until 95% of it is covered"""
     mrr = shapely.minimum_rotated_rectangle(p)
     cs = list(mrr.exterior.coords)[:4]
     e1 = (cs[1][0] - cs[0][0], cs[1][1] - cs[0][1])
@@ -624,7 +624,7 @@ def fit_rects(p):
     ux, uz = e1[0] / L1, e1[1] / L1
     rot = math.atan2(-uz, ux)
     c = mrr.centroid
-    if p.area >= 0.88 * mrr.area or p.area < 40:
+    if p.area >= 0.93 * mrr.area or p.area < 25:
         return [(c.x, c.y, L1, L2, rot)]
     # raster in the rectangle's frame, 0.5 m cells
     res = 0.5
@@ -637,9 +637,9 @@ def fit_rects(p):
     Z = c.y + U * uz + V * vz
     m = shapely.contains_xy(p, X, Z)
     out, covered = [], 0.0
-    for _ in range(4):
+    for _ in range(6):
         a, r0, r1, c0, c1 = largest_rect(m)
-        if a * res * res < 6:
+        if a * res * res < 4:
             break
         u0, u1 = c0 * res - L1 / 2, c1 * res - L1 / 2
         v0, v1 = r0 * res - L2 / 2, r1 * res - L2 / 2
@@ -648,14 +648,18 @@ def fit_rects(p):
         out.append((c.x + cu * ux + cv * vx, c.y + cu * uz + cv * vz, w, d, rot) if w >= d else (c.x + cu * ux + cv * vx, c.y + cu * uz + cv * vz, d, w, rot + math.pi / 2))
         m[r0:r1, c0:c1] = False
         covered += a * res * res
-        if covered >= 0.9 * p.area:
+        if covered >= 0.95 * p.area:
             break
     return out or [(c.x, c.y, L1, L2, rot)]
 
 
 def footprints(chains, depot):
     """
-    Every building in the bounds as fitted rectangles with its height and kind. Heights are
+    Every building in the bounds as fitted rectangles with its height and kind. The outlines are
+    Google Open Buildings v3 (traced by Google from its satellite images; ob_polygons.csv, see
+    extract.py): every one Google is sure of (confidence 0.7 and up), and the less sure ones
+    (0.65-0.7) where the 2023 height map also sees a building; then the Overture outlines Google
+    does not have (hand-mapped OpenStreetMap ones and others). Heights are
     measured (Google Open Buildings 2.5D, 2023) where that map sees the building, else estimated
     from how built-up the place is. Buildings that map sees and the footprints miss (new since the
     footprints were traced) are added from its outlines. A single-storey house whose roof looks
@@ -663,13 +667,32 @@ def footprints(chains, depot):
     buildings on the main roads in built-up places are shops (their long side to the road).
     Styles: 0 flat-roofed house, 1 shop, 2 shed, 4 house with a tiled roof.
     """
+    gob, conf = google_buildings()
     t = pq.read_table(os.path.join(CACHE, 'buildings.parquet'), columns=['geometry', 'num_floors', 'height', 'bbox'])
     bb = t.column('bbox').to_pylist()
     keep = [i for i, b in enumerate(bb) if b['xmin'] < E and b['xmax'] > W and b['ymin'] < N and b['ymax'] > S]
-    ll = shapely.from_wkb(np.array([t.column('geometry')[i].as_py() for i in keep], dtype=object))
-    nf = [t.column('num_floors')[i].as_py() for i in keep]
-    hh = [t.column('height')[i].as_py() for i in keep]
-    measured, extra = building_heights(list(ll))
+    ov = shapely.from_wkb(np.array([t.column('geometry')[i].as_py() for i in keep], dtype=object))
+    # an Overture outline counts as Google's own when Google covers most of it
+    gtree = STRtree(gob)
+    ov_keep = []
+    for k, g in enumerate(ov):
+        g = g.buffer(0)
+        if g.is_empty:
+            continue
+        cover = sum(g.intersection(gob[j]).area for j in gtree.query(g))
+        if cover < 0.3 * g.area:
+            ov_keep.append(k)
+    ll = list(gob) + [ov[k] for k in ov_keep]
+    nf = [None] * len(gob) + [t.column('num_floors')[keep[k]].as_py() for k in ov_keep]
+    hh = [None] * len(gob) + [t.column('height')[keep[k]].as_py() for k in ov_keep]
+    measured, extra = building_heights(ll)
+    # the less sure of Google's outlines only where the 2023 height map sees a building too
+    sure = [conf[k] >= 0.7 or np.isfinite(measured[k]) for k in range(len(gob))] + [True] * len(ov_keep)
+    print('outlines: google', len(gob), f'({sum(sure[:len(gob)])} kept),', 'overture not in google', len(ov_keep), 'of', len(ov))
+    ll = [g for g, k in zip(ll, sure) if k]
+    nf = [v for v, k in zip(nf, sure) if k]
+    hh = [v for v, k in zip(hh, sure) if k]
+    measured = measured[np.array(sure)]
     # the buildings the footprints miss, kept where they are building-sized and off the roads
     roads = STRtree([c['g'] for c in chains])
     add = []
@@ -958,6 +981,23 @@ def trees_out():
           'height p10/50/90', np.round(np.percentile(H, [10, 50, 90]), 1), 'canopy share', round(float(mask.mean()), 3))
     return dict(west=W, north=N, res=HRES, n=int(len(J)), dj=enc(dj), i=enc(I.astype(np.uint16)),
                 h=enc(np.clip(np.round(H * 4), 0, 255).astype(np.uint8)), r=enc(np.clip(np.round(R * 10), 5, 255).astype(np.uint8)))
+
+
+def google_buildings():
+    """Google Open Buildings v3 outlines in the bounds (lon/lat polygons) and their confidence."""
+    import csv
+    csv.field_size_limit(10**9)
+    gs, cs = [], []
+    for row in csv.DictReader(open(os.path.join(CACHE, 'ob_polygons.csv'))):
+        la, lo = float(row['latitude']), float(row['longitude'])
+        if not (S - 0.002 <= la <= N + 0.002 and W - 0.002 <= lo <= E + 0.002):
+            continue
+        g = shapely.from_wkt(row['geometry'])
+        if g.geom_type == 'MultiPolygon':
+            g = max(g.geoms, key=lambda q: q.area)
+        gs.append(g)
+        cs.append(float(row['confidence']))
+    return gs, cs
 
 
 def building_heights(ll_geoms):

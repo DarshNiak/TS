@@ -117,9 +117,39 @@ def hires():
         print(name, round(os.path.getsize(path) / 1e6), 'MB in', round(time.time() - t0), 's')
 
 
+# Google Open Buildings v3 (CC BY 4.0): building outlines Google traced from its satellite images,
+# with a confidence each. One S2 level-4 cell (3bf, about 900 MB gzipped) covers the box; it is
+# streamed and only the buildings in the box (a little past it) are kept.
+OB_POLY_URL = 'https://storage.googleapis.com/open-buildings-data/v3/polygons_s2_level_4_gzip/3bf_buildings.csv.gz'
+
+
+def obpoly():
+    """stream the Google Open Buildings outlines and keep the box's (ob_polygons.csv, about 10 MB)"""
+    import csv, gzip, io, urllib.request
+    path = os.path.join(CACHE, 'ob_polygons.csv')
+    if os.path.exists(path):
+        return
+    csv.field_size_limit(10**9)
+    t0, n, k = time.time(), 0, 0
+    with urllib.request.urlopen(OB_POLY_URL) as resp, open(path + '.part', 'w', newline='') as out:
+        rows = csv.reader(io.TextIOWrapper(gzip.GzipFile(fileobj=resp), encoding='utf-8'))
+        w = csv.writer(out)
+        w.writerow(next(rows))
+        for row in rows:
+            n += 1
+            la, lo = float(row[0]), float(row[1])
+            if S - 0.005 <= la <= N + 0.005 and W - 0.005 <= lo <= E + 0.005:
+                w.writerow(row)
+                k += 1
+    os.replace(path + '.part', path)
+    print('ob_polygons', k, 'of', n, 'buildings in', round(time.time() - t0), 's')
+
+
 if __name__ == '__main__':
     os.makedirs(CACHE, exist_ok=True)
-    want = sys.argv[1:] or list(THEMES) + ['rasters', 'hires']
+    want = sys.argv[1:] or list(THEMES) + ['rasters', 'hires', 'obpoly']
+    if 'obpoly' in want:
+        obpoly()
     if 'rasters' in want:
         rasters()
     if 'hires' in want:

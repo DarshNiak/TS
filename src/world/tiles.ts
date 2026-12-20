@@ -216,22 +216,28 @@ function makeProps(w: World): Props {
 
   /** Every real building, where it stands. The road centre lines and the footprints
    *  come from different surveys and can disagree by a few metres; a building that would stand
-   *  on the paving (or, by a junction, within 2 m of it) is moved back (up to 3.5 m), or left out if it
-   *  cannot be. */
+   *  on the paving (or, by a junction, within 2 m of it) has the side facing that road cut back;
+   *  one too thin after that is moved back instead (up to 3.5 m), or left out if it cannot be. */
   function placeFootprints() {
-    const intrusion = (x: number, z: number, hw: number, hd: number, rot: number) => {
+    const intrusion = (x: number, z: number, hw: number, hd: number, rot: number, only?: Road) => {
       const c = Math.cos(rot), sn = Math.sin(rot);
-      let worst = 0, push = { x: 0, z: 0 };
-      for (const [u, v] of [[0, 0], [1, 1], [1, -1], [-1, 1], [-1, -1], [1, 0], [-1, 0], [0, 1], [0, -1], [0.5, 1], [-0.5, 1], [0.5, -1], [-0.5, -1]]) {
+      let worst = 0, push = { x: 0, z: 0 }, road: Road | null = null;
+      // the whole outline, every 1.5 m or so (a long building can cross a bend between its corners),
+      // and its two centre lines
+      const nu = Math.max(1, Math.ceil(hw / 0.75)), nv = Math.max(1, Math.ceil(hd / 0.75));
+      const pts: number[][] = [];
+      for (let i = -nu; i <= nu; i++) pts.push([i / nu, 1], [i / nu, -1], [i / nu, 0]);
+      for (let j = -nv + 1; j < nv; j++) pts.push([1, j / nv], [-1, j / nv], [0, j / nv]);
+      for (const [u, v] of pts) {
         const px = x + u * hw * c + v * hd * sn, pz = z - u * hw * sn + v * hd * c;
         // near a junction the corners stay a little more open: a long truck turning there cuts in
         let margin = 0.4;
         w.nodesNear(px, pz, 30, (n, dn) => { if (n.r > 0 && n.arms.length >= 3 && dn < n.r + 14) margin = 2; });
         w.roadGrid.near(px, pz, 14, (r, i, t, d) => {
-          if (r.deck[i] && r.deck[i + 1]) return;
+          if ((r.deck[i] && r.deck[i + 1]) || (only && r !== only)) return;
           const over = r.prof.half + margin - d;
           if (over <= worst) return;
-          worst = over;
+          worst = over; road = r;
           // away from the road: from the nearest point on its centre line towards the corner
           const a = r.pts[i], bb = r.pts[i + 1];
           const qx = a.x + (bb.x - a.x) * t, qz = a.z + (bb.z - a.z) * t;
@@ -239,19 +245,51 @@ function makeProps(w: World): Props {
           push = L > 1e-3 ? { x: (px - qx) / L, z: (pz - qz) / L } : { x: x - qx, z: z - qz };
         });
       }
-      return { worst, push };
+      return { worst, push, road };
     };
     for (const f of w.footprints) {
+      // a building stays where it is; where it reaches onto a road (the game's roads are built to
+      // standard widths, often a little wider than the real ones) its road side is cut back to the
+      // road edge. Only what is left too thin to be a building is left out.
       let { x, z } = f;
-      const hw = f.w / 2, hd = f.d / 2;
-      for (let tries = 0; tries < 3; tries++) {
-        const { worst, push } = intrusion(x, z, hw, hd, f.rot);
-        if (worst <= 0) break;
-        const L = Math.hypot(push.x, push.z) || 1;
-        x += (push.x / L) * (worst + 0.05);
-        z += (push.z / L) * (worst + 0.05);
+      let hw = f.w / 2, hd = f.d / 2;
+      const c0 = Math.cos(f.rot), s0 = Math.sin(f.rot);
+      // cut a strip of length k off one side: along u (a = 0) or v (a = 1), on the side sg
+      const cutOff = (bx: number, bz: number, bhw: number, bhd: number, a: number, sg: number, k: number) =>
+        a === 0
+          ? { x: bx - sg * (k / 2) * c0, z: bz + sg * (k / 2) * s0, hw: bhw - k / 2, hd: bhd }
+          : { x: bx - sg * (k / 2) * s0, z: bz - sg * (k / 2) * c0, hw: bhw, hd: bhd - k / 2 };
+      for (let tries = 0; tries < 4; tries++) {
+        const { worst, road } = intrusion(x, z, hw, hd, f.rot);
+        if (worst <= 0 || !road) break;
+        // of the four sides, cut back the one that clears this road with the least taken off
+        let best: { x: number; z: number; hw: number; hd: number } | null = null, bestK = Infinity;
+        for (const a of [0, 1]) for (const sg of [1, -1]) {
+          const full = 2 * (a === 0 ? hw : hd) - 2.5;
+          if (full <= 0) continue;
+          const at = (k: number) => cutOff(x, z, hw, hd, a, sg, k);
+          const clear = (k: number) => { const b = at(k); return intrusion(b.x, b.z, b.hw, b.hd, f.rot, road).worst <= 0; };
+          if (!clear(full)) continue;
+          let lo = 0, hi = full;
+          for (let it = 0; it < 8; it++) { const mid = (lo + hi) / 2; if (clear(mid)) hi = mid; else lo = mid; }
+          if (hi < bestK) { bestK = hi; best = at(Math.min(full, hi + 0.05)); }
+        }
+        if (!best) { hw = 0; break; }
+        ({ x, z, hw, hd } = best);
+        if (hw < 1.25 || hd < 1.25) break;
       }
-      if (Math.hypot(x - f.x, z - f.z) > 3.5 || intrusion(x, z, hw, hd, f.rot).worst > 0) continue;
+      if (hw < 1.25 || hd < 1.25 || intrusion(x, z, hw, hd, f.rot).worst > 0) {
+        // too little left: instead move the whole building back off the road, up to 3.5 m
+        x = f.x; z = f.z; hw = f.w / 2; hd = f.d / 2;
+        for (let tries = 0; tries < 3; tries++) {
+          const { worst, push } = intrusion(x, z, hw, hd, f.rot);
+          if (worst <= 0) break;
+          const L = Math.hypot(push.x, push.z) || 1;
+          x += (push.x / L) * (worst + 0.05);
+          z += (push.z / L) * (worst + 0.05);
+        }
+        if (Math.hypot(x - f.x, z - f.z) > 3.5 || intrusion(x, z, hw, hd, f.rot).worst > 0) continue;
+      }
       if (w.inYard(x, z, Math.hypot(hw, hd)) || w.waterDist(x, z) < 0) continue;
       const c = Math.cos(f.rot), sn = Math.sin(f.rot);
       let y0 = Infinity;
@@ -260,7 +298,7 @@ function makeProps(w: World): Props {
       const near = nearestRoad(x, z, 40);
       const front = !!near && near.d < near.road.prof.half + 30;
       const colour = Math.floor(hash1(Math.round(x * 3) * 7919 + Math.round(z * 3)) * 10) + 16 * f.style;
-      (front ? buildings : fill).push([r1(x), r1(z), r2(y0), r1(f.w), r1(f.d), r1(f.floors * 3.1 + 0.7), r2(f.rot), colour]);
+      (front ? buildings : fill).push([r1(x), r1(z), r2(y0), r1(hw * 2), r1(hd * 2), r1(f.floors * 3.1 + 0.7), r2(f.rot), colour]);
     }
   }
 
