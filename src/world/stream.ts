@@ -1,7 +1,7 @@
 // Tile streaming: keeps the map tiles near the truck loaded. A tile's data is fetched first
 // (from the tile files, or made on the spot in tests), then it gets physics colliders when the
 // truck is near and a rendered mesh when it is in view. Far tiles are dropped again.
-import { WORLD } from '../data/navsari';
+import { WORLD } from '../data/map';
 import { RAPIER } from '../sim/physics';
 import { surface } from './roadmesh';
 import { tileHeights, tileKey } from './codec';

@@ -1,6 +1,6 @@
 // Road cross-sections and shared constants of the world pipeline. Kept apart from the pipeline
 // itself so the browser can use them without loading the map data.
-import type { RoadClass } from '../data/navsari';
+import type { RoadClass } from '../data/map';
 
 export interface RoadProfile {
   /** half the paved width, m */

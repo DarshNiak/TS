@@ -2,7 +2,7 @@
 // median kerb, sloped earth verges, junction discs) used by both the physics trimesh and the
 // renderer, plus paint markings for the renderer. India drives on the left; markings follow
 // IRC style (white dashes 3 m / 4.5 m, white edge lines, yellow next to a median).
-import { WORLD } from '../data/navsari';
+import { WORLD } from '../data/map';
 import { PROFILES, UNDER, VERGE } from './profiles';
 import type { Disc, RoadPiece } from './tiles';
 

@@ -1,13 +1,15 @@
-// World pipeline, stage 1: from real map data (src/data/real/<map>.json, made by
-// tools/realmap from Overture Maps / OpenStreetMap) to a finished road network and terrain
-// model, at the active map's scale (see src/data/navsari.ts). Roads are projected, their corners rounded to a radius a truck can take, joined
-// at junction nodes, and raised onto bridges where they cross water. The terrain is a function
-// of position: a low coastal plain, the sea, rivers and ponds carved below the water line,
-// flattened corridors under the roads, the depot and the port. Deterministic: the same data
+// World pipeline, stage 1: from real map data (src/data/real/amalsad.json, made by tools/realmap)
+// to a finished road network and terrain model at true size. Roads are projected, their corners
+// rounded to a radius a truck can take, joined at junction nodes, and raised onto bridges where
+// they cross water. The terrain follows the real lie of the land (the Copernicus DEM, smoothed),
+// with rivers and ponds carved below the water line and flattened corridors under the roads and
+// the depot. Land cover (ESA WorldCover) says where the orchards, fields and built-up ground are;
+// a satellite image (Sentinel-2) gives the ground its real colour. Deterministic: the same data
 // gives the same world. Runs in Node only (the build, the dev server and tests); the browser
 // gets the finished tiles. Stage 2 (src/world/tiles.ts) cuts this into 1 km tiles.
 import { readFileSync } from 'node:fs';
-import { activeMap, WORLD, type LatLon, type MapId, type Names, type PlaceSrc, type RoadClass } from '../data/navsari';
+import { inflateSync } from 'node:zlib';
+import { BEYOND, BOUNDS, WORLD, type LatLon, type Names, type PlaceSrc, type RoadClass } from '../data/map';
 import { YARD } from '../data/yard';
 import { unb64 } from './codec';
 import { fbm, lengths, lerp, nearestOnLine, project, resample, SegmentGrid, smoothstep, type P2 } from './geo';
@@ -53,15 +55,16 @@ export interface Node {
   kind: 'junction' | 'end' | 'edge';
 }
 
-export interface Port {
-  /** centre of the paved area, its axis along the quay (unit), and half sizes; v (inland) is (-az, ax) */
-  x: number; z: number; ax: number; az: number; halfLen: number; halfDepth: number; y: number;
-}
-
 export interface Place extends PlaceSrc { x: number; z: number }
 
 /** Land use classes from the data. */
 export const LANDUSE = { none: 0, industry: 1, commerce: 2, park: 3, trees: 4 } as const;
+
+/** ESA WorldCover classes. */
+export const COVER = { trees: 10, shrub: 20, grass: 30, crops: 40, built: 50, bare: 60, water: 80, wetland: 90, mangrove: 95 } as const;
+
+/** A landmark from the data, by kind (no names: they are real businesses). */
+export interface Landmark { k: 'station' | 'fuel' | 'temple' | 'school' | 'college' | 'hospital'; x: number; z: number }
 
 /** A real building footprint (one of its fitted rectangles), in game metres. */
 export interface Footprint {
@@ -73,10 +76,9 @@ export interface Footprint {
 }
 
 export interface World {
-  /** which map this is */
-  map: MapId;
-  /** real building footprints (1:1 maps); empty where buildings follow the town density */
+  /** real building footprints */
   footprints: Footprint[];
+  landmarks: Landmark[];
   places: Place[];
   roads: Road[];
   nodes: Node[];
@@ -85,8 +87,6 @@ export interface World {
   /** sea and inland water outlines (simplified, for the map) */
   sea: P2[][];
   water: P2[][];
-  port: Port | null;
-  toll: { road: string; i: number; x: number; z: number; names: Names } | null;
   bounds: { x0: number; x1: number; z0: number; z1: number };
   /** tiles that exist */
   tiles: [number, number][];
@@ -107,7 +107,11 @@ export interface World {
   /** typical number of floors there (0 = unknown) */
   floors(x: number, z: number): number;
   landuse(x: number, z: number): number;
-  /** within a paved yard (depot or port), with a margin */
+  /** land cover class (COVER) */
+  cover(x: number, z: number): number;
+  /** the ground's colour in the satellite image, sRGB 0..1 */
+  colour(x: number, z: number): [number, number, number];
+  /** within the depot yard, with a margin */
   inYard(x: number, z: number, margin: number): boolean;
   roadGrid: SegmentGrid<Road>;
   /** nodes within r of a point */
@@ -126,17 +130,37 @@ interface RealData {
   water: number[][][];
   landuse: Record<string, number[][][]>;
   buildings: { cell: number; nx: number; nz: number; north: number; west: number; cover: string; floors: string };
-  /** 1:1 maps: footprint rectangles, 7 numbers each: Δlat, Δlon (1/q degrees), w, d (dm), rot (mrad), floors × 10, style */
-  footprints?: number[];
+  /** footprint rectangles, 7 numbers each: Δlat, Δlon (1/q degrees), w, d (dm), rot (mrad), floors × 10, style */
+  footprints: number[];
+  towns: { id: string; en: string; hi: string; gu: string; at: LatLon; kind: 'town' | 'village'; radius: number }[];
+  landmarks: { k: Landmark['k']; at: LatLon }[];
+  /** rasters on lat/lon grids (rows from the north), zlib + base64 */
+  cover: LatGrid & { wc: string };
+  colour: LatGrid & { rgb: string };
+  height: LatGrid & { dm: string };
 }
 
-const cached = new Map<MapId, World>();
-/** The finished world of the active map (built once per map). */
+interface LatGrid { west: number; north: number; res: number; nx: number; nz: number }
+
+let cached: World | null = null;
+/** The finished world (built once). */
 export function getWorld(): World {
-  const id = activeMap().id;
-  let w = cached.get(id);
-  if (!w) cached.set(id, (w = buildWorld(JSON.parse(readFileSync(`src/data/real/${id}.json`, 'utf8')) as RealData)));
-  return w;
+  if (!cached) cached = buildWorld(JSON.parse(readFileSync('src/data/real/amalsad.json', 'utf8')) as RealData);
+  return cached;
+}
+
+const inflate = (b: string) => new Uint8Array(inflateSync(unb64(b)));
+
+/** Game metres back to latitude/longitude (the inverse of project). */
+function unproject(x: number, z: number): LatLon {
+  const o = WORLD.origin;
+  return [o[0] - z / 110574, o[1] + x / (111320 * Math.cos((o[0] * Math.PI) / 180))];
+}
+
+/** Grid cell (fractional, at cell centres) of a game position on a lat/lon grid. */
+function gridAt(g: LatGrid, x: number, z: number): [number, number] {
+  const [lat, lon] = unproject(x, z);
+  return [(lon - g.west) / g.res - 0.5, (g.north - lat) / g.res - 0.5];
 }
 
 // ------------------------------------------------------------------ decoding
@@ -324,8 +348,6 @@ function sdf(rings: P2[][], x0: number, z0: number, cell: number, nx: number, nz
 
 function buildWorld(data: RealData): World {
   const Q = data.q;
-  const MAP = activeMap();
-  const BOUNDS = MAP.bounds;
   const b0 = project([BOUNDS.north, BOUNDS.west]), b1 = project([BOUNDS.south, BOUNDS.east]);
   const bounds = { x0: b0.x, x1: b1.x, z0: b0.z, z1: b1.z };
   const dep = project(data.depot);
@@ -358,20 +380,41 @@ function buildWorld(data: RealData): World {
   const B = data.buildings;
   const bc = B.cell * WORLD.scale;
   const bo = project([B.north, B.west]);
-  const cover = new Raster(bo.x, bo.z, bc, B.nx, B.nz);
+  const builtR = new Raster(bo.x, bo.z, bc, B.nx, B.nz);
   const floorsR = new Raster(bo.x, bo.z, bc, B.nx, B.nz);
   {
     const c = unb64(B.cover), f = unb64(B.floors);
-    for (let k = 0; k < B.nx * B.nz; k++) { cover.data[k] = (c[k] / 255) ** 2; floorsR.data[k] = f[k]; }
+    for (let k = 0; k < B.nx * B.nz; k++) { builtR.data[k] = (c[k] / 255) ** 2; floorsR.data[k] = f[k]; }
   }
-  const density = (x: number, z: number) => cover.sample(x, z);
+  const density = (x: number, z: number) => builtR.sample(x, z);
   const floors = (x: number, z: number) => floorsR.at(x, z);
 
+  // ---- the real ground: land cover, its colour, and its height ----
+  const wc = inflate(data.cover.wc), rgb = inflate(data.colour.rgb);
+  const hgt = new Int16Array(inflate(data.height.dm).buffer);
+  const cover = (x: number, z: number) => {
+    const [fi, fj] = gridAt(data.cover, x, z);
+    const i = Math.round(fi), j = Math.round(fj);
+    return i < 0 || j < 0 || i >= data.cover.nx || j >= data.cover.nz ? COVER.crops : wc[j * data.cover.nx + i];
+  };
+  const bilinear = (g: LatGrid, x: number, z: number, get: (k: number) => number) => {
+    const [fx, fz] = gridAt(g, x, z);
+    const cx = Math.min(g.nx - 1.001, Math.max(0, fx)), cz = Math.min(g.nz - 1.001, Math.max(0, fz));
+    const i = Math.floor(cx), j = Math.floor(cz), u = cx - i, v = cz - j, k = j * g.nx + i;
+    return (get(k) * (1 - u) + get(k + 1) * u) * (1 - v) + (get(k + g.nx) * (1 - u) + get(k + g.nx + 1) * u) * v;
+  };
+  // Sentinel-2 true colour is dark and, seen from above through haze, a little too warm: lift it
+  // to the brightness of the ground in the sun and take some of the saturation out
+  const colour = (x: number, z: number): [number, number, number] => {
+    const c = [0, 1, 2].map((q) => (bilinear(data.colour, x, z, (k) => rgb[k * 3 + q]) / 255) * 1.35);
+    const l = 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
+    return c.map((v) => Math.min(1, l + (v - l) * 0.8)) as [number, number, number];
+  };
+  const demLow = Math.min(...hgt) / 10;
+  // the land above the lowest ground in the box (the river banks), real metres; flat at the depot
   const baseHeight = (x: number, z: number) => {
-    const nat = 0.6 + 3.0 * fbm(x / 1600, z / 1600, 3, 2);
-    let h = lerp(0.35, nat, smoothstep(-20, 350, coastDist(x, z)));
-    h = lerp(0, h, smoothstep(150, 550, Math.hypot(x, z)));
-    return h;
+    const h = bilinear(data.height, x, z, (k) => hgt[k]) / 10 - demLow + 0.4;
+    return lerp(0, h, smoothstep(150, 550, Math.hypot(x, z)));
   };
 
   // ---- roads: projected, with the depot lane spliced in ----
@@ -560,7 +603,8 @@ function buildWorld(data: RealData): World {
   };
 
   // ---- places, and the nodes routes to them end at ----
-  const places: Place[] = MAP.places.map((p) => ({ ...p, ...project(p.at) }));
+  const towns: PlaceSrc[] = data.towns.map((t) => ({ id: t.id, names: { en: t.en, hi: t.hi, gu: t.gu }, at: t.at, kind: t.kind, radius: t.radius }));
+  const places: Place[] = [...towns, ...BEYOND].map((p) => ({ ...p, ...project(p.at) }));
   const alias: Record<string, string> = { depot: 'depot' };
   for (const p of places) {
     let best: Node | null = null, bd = Infinity;
@@ -594,34 +638,7 @@ function buildWorld(data: RealData): World {
     return bover === Infinity ? null : { y: by, d: bdist, half: bhalf, over: bover };
   };
 
-  // ---- Hazira port: a paved yard on the shore near the port, clear of roads ----
-  const portPlace = MAP.port ? places.find((p) => p.id === MAP.port) : undefined;
-  const port = portPlace ? findPort(portPlace, coastDist, waterDist, roadGrid, baseHeight) : null;
-  const portDist = (x: number, z: number) => {
-    if (!port) return Infinity;
-    const dx = x - port.x, dz = z - port.z;
-    const u = dx * port.ax + dz * port.az, v = -dx * port.az + dz * port.ax;
-    return Math.hypot(Math.max(0, Math.abs(u) - port.halfLen), Math.max(0, Math.abs(v) - port.halfDepth));
-  };
-  const inYard = (x: number, z: number, margin: number) => depotDist(x, z) < margin || portDist(x, z) < margin;
-
-  // ---- toll plaza on NH 48: the sample nearest the real plaza, clear of junctions ----
-  let toll: World['toll'] = null;
-  const TOLL = MAP.toll;
-  if (TOLL) {
-    const tp = project(TOLL.at);
-    let bd = 1500;
-    for (const r of roads) {
-      if (r.cls !== 'nh' || r.ref !== TOLL.ref) continue;
-      for (let i = 30; i < r.pts.length - 30; i++) {
-        const d = Math.hypot(r.pts[i].x - tp.x, r.pts[i].z - tp.z);
-        if (d >= bd || r.deck[i]) continue;
-        let clear = true;
-        nodesNear(r.pts[i].x, r.pts[i].z, 110, () => { clear = false; });
-        if (clear) { bd = d; toll = { road: r.id, i, x: r.pts[i].x, z: r.pts[i].z, names: TOLL.names }; }
-      }
-    }
-  }
+  const inYard = (x: number, z: number, margin: number) => depotDist(x, z) < margin;
 
   const natural = (x: number, z: number) => {
     const cd = coastDist(x, z);
@@ -651,35 +668,27 @@ function buildWorld(data: RealData): World {
       nodesNear(x, z, 60, (n, d) => { if (n.r > 0 && d - n.r < bo) { bo = d - n.r; best = n; } });
       if (best && bo < 40) t = lerp((best as Node).y - UNDER, t, smoothstep(14, 40, bo));
     }
-    // the depot and the port are flat paved yards
+    // the depot is a flat paved yard
     const dd = depotDist(x, z);
     if (dd < 24) t = lerp(-UNDER + WORLD.lift - 0.02, t, smoothstep(3, 24, dd));
-    if (port) {
-      const pd = portDist(x, z);
-      if (pd < 30) t = lerp(port.y - UNDER, t, smoothstep(0, 30, pd));
-    }
     return t;
   };
 
   const ground = (x: number, z: number) => {
-    if (depotDist(x, z) < 2 || portDist(x, z) < 2) return GROUND.concrete;
-    const cd = coastDist(x, z);
-    if (cd < 30) return GROUND.sand;
+    if (depotDist(x, z) < 2) return GROUND.concrete;
     if (waterDist(x, z) < 6) return GROUND.mud;
     const r = nearRoad(x, z, true);
-    if (r && r.over < VERGE + 3) return GROUND.dirt;
+    if (r && r.over < VERGE + 2) return GROUND.dirt;
     const lu = landuse(x, z);
     if (lu === LANDUSE.industry) return GROUND.concrete;
-    if (lu === LANDUSE.commerce) return GROUND.town;
-    if (lu === LANDUSE.park) return GROUND.park;
-    if (lu === LANDUSE.trees) return GROUND.orchard;
-    if (density(x, z) > 0.1) return GROUND.town;
-    if (r && r.over < 14) return GROUND.grass;
-    // fields: a rotated patchwork of plots
-    const u = x * 0.94 + z * 0.34, v = -x * 0.34 + z * 0.94;
-    const cell = Math.floor(u / 40) * 7919 + Math.floor(v / 28) * 104729;
-    const k = ((cell * 2654435761) >>> 0) / 4294967296;
-    return k < 0.38 ? GROUND.cropGreen : k < 0.62 ? GROUND.cropDry : GROUND.grass;
+    switch (cover(x, z)) {
+      case COVER.trees: case COVER.mangrove: return GROUND.orchard;
+      case COVER.built: return GROUND.town;
+      case COVER.crops: return GROUND.cropDry;
+      case COVER.bare: return GROUND.dirt;
+      case COVER.water: case COVER.wetland: return GROUND.mud;
+      default: return GROUND.grass;
+    }
   };
 
   // tiles: every 1 km square of the box that is not open sea
@@ -698,56 +707,26 @@ function buildWorld(data: RealData): World {
     return Math.abs(a / 2) > minArea;
   });
 
-  // ---- real building footprints (1:1 maps) ----
+  // ---- real building footprints ----
   const footprints: Footprint[] = [];
-  if (data.footprints) {
+  {
     const f = data.footprints;
     let lat = 0, lon = 0;
     for (let k = 0; k < f.length; k += 7) {
       lat += f[k]; lon += f[k + 1];
       const p = project([lat / Q, lon / Q]);
-      footprints.push({ x: p.x, z: p.z, w: (f[k + 2] / 10) * WORLD.scale, d: (f[k + 3] / 10) * WORLD.scale, rot: f[k + 4] / 1000, floors: f[k + 5] / 10, style: f[k + 6] });
+      footprints.push({ x: p.x, z: p.z, w: f[k + 2] / 10, d: f[k + 3] / 10, rot: f[k + 4] / 1000, floors: f[k + 5] / 10, style: f[k + 6] });
     }
   }
+  const landmarks: Landmark[] = data.landmarks.map((m) => ({ k: m.k, ...project(m.at) }));
 
   return {
-    map: MAP.id, footprints,
+    footprints, landmarks,
     places, roads, nodes, rail: data.rail.map((p) => resample(decode(p, Q), 8)),
     sea: outline(sea, 6, 4000), water: outline(inland, 3, 300),
-    port, toll, bounds, tiles, alias,
-    baseHeight, terrain, ground, coastDist, waterDist, density, floors, landuse, inYard, roadGrid, nodesNear,
+    bounds, tiles, alias,
+    baseHeight, terrain, ground, coastDist, waterDist, density, floors, landuse, cover, colour, inYard, roadGrid, nodesNear,
   };
-}
-
-/** A container yard by the water near Hazira: land, no roads on it, the quay side on the water. */
-function findPort(hz: Place, coastDist: (x: number, z: number) => number, waterDist: (x: number, z: number) => number, roadGrid: SegmentGrid<Road>, baseHeight: (x: number, z: number) => number): Port | null {
-  const halfLen = 170, halfDepth = 65;
-  for (let r = 0; r < 2500; r += 30) {
-    const n = Math.max(1, Math.round((2 * Math.PI * r) / 30));
-    for (let k = 0; k < n; k++) {
-      const a = (k / n) * Math.PI * 2;
-      const x = hz.x + Math.cos(a) * r, z = hz.z + Math.sin(a) * r;
-      // the shore direction: up the slope of the distance to the water is inland
-      const e = 20;
-      const gx = waterDist(x + e, z) - waterDist(x - e, z), gz = waterDist(x, z + e) - waterDist(x, z - e);
-      const gl = Math.hypot(gx, gz);
-      if (gl < 1e-3) continue;
-      const vx = gx / gl, vz = gz / gl;
-      // u axis with v = (-az, ax): ax = vz, az = -vx
-      const ax = vz, az = -vx;
-      const quay = waterDist(x - vx * halfDepth, z - vz * halfDepth);
-      if (quay > 25 || quay < 2) continue;
-      let ok = true;
-      for (let u = -halfLen; u <= halfLen && ok; u += 20) for (let v = -halfDepth + 8; v <= halfDepth && ok; v += 16) {
-        const px = x + u * ax + v * vx, pz = z + u * az + v * vz;
-        if (waterDist(px, pz) < 6 || coastDist(px, pz) < 6) ok = false;
-        else roadGrid.near(px, pz, 22, (rd, _i, _t, d) => { if (d < rd.prof.half + 10) ok = false; });
-      }
-      if (!ok) continue;
-      return { x, z, ax, az, halfLen, halfDepth, y: baseHeight(x, z) + WORLD.lift };
-    }
-  }
-  return null;
 }
 
 /** Index of the sample nearest to a point. */

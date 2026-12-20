@@ -1,20 +1,20 @@
 // World pipeline, stage 2: buildings, trees, signs, landmarks and the 1 km map tiles the game
-// streams. Buildings follow the real towns: how much of the ground is built on (from the real
-// building footprints) decides how close the shops and houses stand along each street and how
-// many fill the blocks behind; the real floor counts decide their height. A tile holds its
-// terrain heights and ground classes, the road pieces whose segments start in it, and
-// everything placed in it. The same tiles feed the renderer and the physics, so what you see
-// is what you hit. Deterministic. Runs in Node (the browser only reads tiles).
-import { activeMap, WORLD, type MapId, type Names } from '../data/navsari';
+// streams. Every real building stands where it is in the data; trees grow where the land cover
+// says there are trees (the orchards of chikoo and mango that cover most of this country), in
+// avenues along the state highways, and as coconut palms by the houses. A tile holds its terrain
+// heights, ground classes and ground colours, the road pieces whose segments start in it, and
+// everything placed in it. The same tiles feed the renderer and the physics, so what you see is
+// what you hit. Deterministic. Runs in Node (the browser only reads tiles).
+import { WORLD, type Names } from '../data/map';
 import { Rng } from '../sim/rng';
 import { b64 } from './codec';
 import { fbm, hash1, realKm, SegmentGrid, smoothstep, type P2 } from './geo';
-import { getWorld, LANDUSE, PROFILES, STEP, VERGE, type Node, type Road, type World } from './pipeline';
+import { COVER, getWorld, STEP, VERGE, type Node, type Road, type World } from './pipeline';
 import { RANK } from './profiles';
 
 export { tileHeights, tileKey, unb64 } from './codec';
 
-export const TILE_VERSION = 2;
+export const TILE_VERSION = 3;
 
 export interface RoadPiece {
   id: string;
@@ -55,7 +55,7 @@ export interface Box {
 }
 
 /** Building styles, in the colour number's upper bits (colour = palette + 16 · style). */
-export const BUILDING_STYLE = { house: 0, shop: 1, shed: 2, tower: 3 } as const;
+export const BUILDING_STYLE = { house: 0, shop: 1, shed: 2, tower: 3, tiled: 4 } as const;
 
 export interface TileData {
   v: number;
@@ -67,13 +67,15 @@ export interface TileData {
   h: string;
   /** (cells+1)² ground classes, Uint8, base64 */
   g: string;
+  /** (cells+1)² ground colours from the satellite image, RGB bytes (sRGB), base64 */
+  c: string;
   roads: RoadPiece[];
   discs: Disc[];
   /** x, z, y, w, d, h, rot, colour — 8 numbers per building; these are solid */
   buildings: number[];
   /** the same for buildings set back from every road (drawn, not solid) */
   fill: number[];
-  /** x, y, z, scale, kind (0 broadleaf, 1 palm, 2 orchard) — 5 per tree */
+  /** x, y, z, scale, kind (0 broadleaf, 1 palm, 2 orchard, 3 shrub) — 5 per tree */
   trees: number[];
   /** railway pieces: x, y, z per point, every 8 m */
   rail: number[][];
@@ -85,8 +87,6 @@ export interface TileData {
 
 export interface WorldIndex {
   v: number;
-  /** which map: 'navsari' (1:4) or 'amalsad' (1:1) */
-  map?: MapId;
   tile: number;
   scale: number;
   water: number;
@@ -114,13 +114,11 @@ const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 
 interface Props { buildings: number[][]; fill: number[][]; trees: number[][]; signs: Sign[]; boxes: Box[]; wires: number[][][] }
 
-const propsCache = new Map<MapId, Props>();
-/** Everything placed on the active map (built once per map). */
+let propsCache: Props | null = null;
+/** Everything placed on the map (built once). */
 export function getProps(): Props {
-  const id = activeMap().id;
-  let p = propsCache.get(id);
-  if (!p) propsCache.set(id, (p = makeProps(getWorld())));
-  return p;
+  if (!propsCache) propsCache = makeProps(getWorld());
+  return propsCache;
 }
 
 function makeProps(w: World): Props {
@@ -214,76 +212,24 @@ function makeProps(w: World): Props {
   }
 
   const rng = new Rng(9001);
-  if (w.footprints.length) placeFootprints();
-  // --- buildings along the streets: shops and houses where the real town is built up
-  else for (const road of w.roads) {
-    if (road.id === 'depot-lane') continue;
-    const len = road.s[road.s.length - 1];
-    for (const side of [1, -1]) {
-      let s = 4;
-      while (s < len - 4) {
-        const i = Math.min(road.pts.length - 2, Math.round(s / STEP));
-        const pt = road.pts[i];
-        const h = headingOf(road.pts[i], road.pts[i + 1]);
-        const l = left(h);
-        const probe = road.prof.half + 12;
-        const dn = w.density(pt.x + l.x * probe * side, pt.z + l.z * probe * side);
-        // narrow row shops, nearly wall to wall, in the old town; wider houses with gaps outside it
-        const core = smoothstep(0.08, 0.3, dn);
-        const bw = rng.range(5.5, road.cls === 'lane' ? 9 : 12 - 3 * core);
-        s += bw + rng.range(0.1, 2.2 - 1.8 * core);
-        if (dn < 0.015) { s += 10; continue; }
-        if (rng.next() > 0.97 * smoothstep(0.015, 0.16, dn)) continue;
-        const bd = rng.range(8, 15);
-        const off = road.prof.half + VERGE + rng.range(1.2, 3) + bd / 2;
-        const x = pt.x + l.x * off * side, z = pt.z + l.z * off * side;
-        const busy = road.cls !== 'lane' && dn > 0.12;
-        const style = busy ? BUILDING_STYLE.shop : BUILDING_STYLE.house;
-        if (siteClear(x, z, bw / 2, bd / 2, h, VERGE + 0.8)) place(buildings, x, z, bw, bd, floorsHere(x, z, rng), h, rng.int(0, 9) + 16 * style);
-        // a second row behind in the denser parts
-        if (dn > 0.2 && rng.next() < dn * 2) {
-          const bd2 = rng.range(8, 13), off2 = off + bd / 2 + rng.range(1, 3) + bd2 / 2;
-          const x2 = pt.x + l.x * off2 * side, z2 = pt.z + l.z * off2 * side;
-          if (siteClear(x2, z2, bw / 2, bd2 / 2, h, VERGE + 4)) place(buildings, x2, z2, bw, bd2, floorsHere(x2, z2, rng), h, rng.int(0, 9));
-        }
-      }
-    }
-  }
-  // --- the blocks behind: filled as densely as the real town, lined up with the nearest street
-  const b = w.bounds;
-  if (!w.footprints.length) for (let gx = b.x0; gx < b.x1; gx += 11) for (let gz = b.z0; gz < b.z1; gz += 11) {
-    const x = gx + rng.range(-2.5, 2.5), z = gz + rng.range(-2.5, 2.5);
-    const dn = w.density(x, z);
-    if (dn < 0.04 || rng.next() > 0.92 * smoothstep(0.04, 0.25, dn)) continue;
-    const near = nearestRoad(x, z, 80);
-    const rot = near ? headingOf(near.road.pts[near.i], near.road.pts[near.i + 1]) + rng.range(-0.05, 0.05) : hash1(Math.floor(x / 200) * 977 + Math.floor(z / 200)) * Math.PI;
-    const bw = rng.range(6, 12), bd = rng.range(6, 12);
-    if (!siteClear(x, z, bw / 2, bd / 2, rot, VERGE + 3)) continue;
-    const solid = near && near.d < near.road.prof.half + 26;
-    place(solid ? buildings : fill, x, z, bw, bd, Math.max(1, floorsHere(x, z, rng) - (solid ? 0 : rng.int(0, 1))), rot, rng.int(0, 9) + (dn > 0.35 && floorsHere(x, z, rng) > 7 ? 16 * BUILDING_STYLE.tower : 0));
-  }
-  // --- industrial estates: big sheds
-  if (!w.footprints.length) for (let gx = b.x0; gx < b.x1; gx += 46) for (let gz = b.z0; gz < b.z1; gz += 46) {
-    const x = gx + rng.range(-8, 8), z = gz + rng.range(-8, 8);
-    if (w.landuse(x, z) !== LANDUSE.industry || rng.next() > 0.6) continue;
-    const near = nearestRoad(x, z, 120);
-    const rot = near ? headingOf(near.road.pts[near.i], near.road.pts[near.i + 1]) : 0;
-    const bw = rng.range(22, 40), bd = rng.range(14, 26);
-    if (siteClear(x, z, bw / 2, bd / 2, rot, VERGE + 4)) place(buildings, x, z, bw, bd, rng.range(1.8, 3.4), rot, rng.int(0, 9) + 16 * BUILDING_STYLE.shed);
-  }
+  placeFootprints();
 
-  /** 1:1 maps: every real building, where it stands. The road centre lines and the footprints
+  /** Every real building, where it stands. The road centre lines and the footprints
    *  come from different surveys and can disagree by a few metres; a building that would stand
-   *  on the paving is moved back off it (up to 3.5 m), or left out if it cannot be. */
+   *  on the paving (or, by a junction, within 2 m of it) is moved back (up to 3.5 m), or left out if it
+   *  cannot be. */
   function placeFootprints() {
     const intrusion = (x: number, z: number, hw: number, hd: number, rot: number) => {
       const c = Math.cos(rot), sn = Math.sin(rot);
       let worst = 0, push = { x: 0, z: 0 };
       for (const [u, v] of [[0, 0], [1, 1], [1, -1], [-1, 1], [-1, -1], [1, 0], [-1, 0], [0, 1], [0, -1], [0.5, 1], [-0.5, 1], [0.5, -1], [-0.5, -1]]) {
         const px = x + u * hw * c + v * hd * sn, pz = z - u * hw * sn + v * hd * c;
+        // near a junction the corners stay a little more open: a long truck turning there cuts in
+        let margin = 0.4;
+        w.nodesNear(px, pz, 30, (n, dn) => { if (n.r > 0 && n.arms.length >= 3 && dn < n.r + 14) margin = 2; });
         w.roadGrid.near(px, pz, 14, (r, i, t, d) => {
           if (r.deck[i] && r.deck[i + 1]) return;
-          const over = r.prof.half + 0.4 - d;
+          const over = r.prof.half + margin - d;
           if (over <= worst) return;
           worst = over;
           // away from the road: from the nearest point on its centre line towards the corner
@@ -331,50 +277,36 @@ function makeProps(w: World): Props {
     rectCells(x, z, 1, 1, 0, (k) => { occ.add(k); });
     trees.push([r1(x), r2(w.terrain(x, z)), r1(z), r2(scale), kind]);
   };
-  // oleander shrubs along the NH median, gapped at junctions and on bridges
-  const rngM = new Rng(4242);
+  // avenues: big shade trees (neem, rain trees) along the state highways and district roads out of town
+  const b = w.bounds;
   for (const road of w.roads) {
-    if (!road.prof.divided) continue;
-    for (let i = 1; i < road.pts.length - 1; i++) {
-      if (road.deck[i] || rngM.next() < 0.1) continue;
-      const p = road.pts[i];
-      if (!nodeClear(p.x, p.z, road.prof.half + 6)) continue;
-      const along = rngM.range(-1.5, 1.5), h = headingOf(road.pts[i], road.pts[i + 1]);
-      const x = p.x + Math.cos(h) * along, z = p.z - Math.sin(h) * along;
-      trees.push([r1(x), r2(road.y[i]), r1(z), r2(rngM.range(0.75, 1.15)), 3]);
-    }
-  }
-  for (const road of w.roads) {
-    if (RANK[road.cls] < RANK.sh) continue;
-    for (const side of [1, -1]) for (let i = 0; i < road.pts.length - 1; i += 3 + (i % 2)) {
-      if (rng.next() > 0.55) continue;
+    if (RANK[road.cls] < RANK.town) continue;
+    for (const side of [1, -1]) for (let i = 0; i < road.pts.length - 1; i += 2 + (i % 3)) {
+      if (rng.next() > (road.cls === 'sh' ? 0.6 : 0.4)) continue;
       const pt = road.pts[i];
-      if (w.density(pt.x, pt.z) > 0.05) continue;
+      if (w.density(pt.x, pt.z) > 0.08) continue;
       const l = left(headingOf(road.pts[i], road.pts[i + 1]));
-      const off = road.prof.half + VERGE + rng.range(4, 7);
+      const off = road.prof.half + VERGE + rng.range(2.5, 5);
       const x = pt.x + l.x * off * side, z = pt.z + l.z * off * side;
-      if (treeOk(x, z, 1.5)) addTree(x, z, rng.range(0.8, 1.3), w.coastDist(x, z) < 400 ? 1 : 0);
+      if (treeOk(x, z, 1.5)) addTree(x, z, rng.range(1.0, 1.5), 0);
     }
   }
-  // orchards (mango and chikoo, in rows) where the data has them, parks, and scattered trees
-  for (let gx = b.x0; gx < b.x1; gx += 8) for (let gz = b.z0; gz < b.z1; gz += 8) {
-    const lu = w.landuse(gx, gz);
-    if (lu === LANDUSE.trees) {
-      if (rng.next() < 0.8 && treeOk(gx, gz, 1.2)) addTree(gx + rng.range(-0.5, 0.5), gz + rng.range(-0.5, 0.5), rng.range(0.75, 0.95), 2);
-    } else if (lu === LANDUSE.park) {
-      if (rng.next() < 0.12 && treeOk(gx, gz, 1.5)) addTree(gx + rng.range(-3, 3), gz + rng.range(-3, 3), rng.range(0.8, 1.4), 0);
+  // orchards, woods and village trees where the land cover has trees: one tree in most 10 m
+  // squares (a closed canopy, as on the satellite image), set out in rows in the big orchards
+  for (let gx = b.x0; gx < b.x1; gx += 10) for (let gz = b.z0; gz < b.z1; gz += 10) {
+    const cv = w.cover(gx + 5, gz + 5);
+    if (cv !== COVER.trees && cv !== COVER.mangrove) {
+      // a few trees on the field edges and by the houses
+      if (cv === COVER.crops && rng.next() < 0.025) { const x = gx + rng.range(0, 10), z = gz + rng.range(0, 10); if (treeOk(x, z, 1.5)) addTree(x, z, rng.range(0.8, 1.3), 0); }
+      else if (cv === COVER.built && rng.next() < 0.06) { const x = gx + rng.range(0, 10), z = gz + rng.range(0, 10); if (treeOk(x, z, 1)) addTree(x, z, rng.range(0.85, 1.2), rng.next() < 0.55 ? 1 : 0); }
+      continue;
     }
-  }
-  for (let gx = b.x0; gx < b.x1; gx += 24) for (let gz = b.z0; gz < b.z1; gz += 24) {
-    const x = gx + rng.range(-10, 10), z = gz + rng.range(-10, 10);
-    const cd = w.coastDist(x, z);
-    if (cd < 30) continue;
-    const coastal = cd < 500;
-    const dn = w.density(x, z);
-    const p = (coastal ? 0.32 : 0.07) + 0.3 * Math.max(0, fbm(x / 300, z / 300, 9, 2) - 0.55) * 4 + (dn > 0.02 && dn < 0.2 ? 0.15 : 0);
-    if (rng.next() > p) continue;
-    if (dn > 0.2 && rng.next() > 0.3) continue;
-    if (treeOk(x, z, 1.5)) addTree(x, z, rng.range(0.7, 1.4), (coastal && rng.next() < 0.75) || (dn > 0.02 && rng.next() < 0.3) ? 1 : 0);
+    if (rng.next() > 0.82) continue;
+    const x = gx + 5 + rng.range(-2.2, 2.2), z = gz + 5 + rng.range(-2.2, 2.2);
+    if (!treeOk(x, z, 1.2)) continue;
+    // mostly chikoo and mango (round, dense), some big shade trees, coconut palms near houses
+    const k = rng.next(), nearHouses = w.density(x, z) > 0.03;
+    addTree(x, z, k < 0.75 ? rng.range(0.95, 1.35) : rng.range(1.1, 1.6), k < 0.75 ? 2 : nearHouses && k > 0.9 ? 1 : 0);
   }
 
   // --- signs at the junctions of the bigger roads: each approach lists where each exit goes
@@ -513,82 +445,43 @@ function makeProps(w: World): Props {
     }
   }
 
-  // --- toll plaza on NH 48: canopy, islands with booths (traffic lanes stay open)
-  if (w.toll) {
-    const road = roadById.get(w.toll.road)!;
-    const i = w.toll.i;
+  // --- landmarks from the data: a name board by the road (by kind: the real ones are businesses),
+  // platforms at the railway stations, a forecourt canopy at the petrol pumps
+  const BOARD: Record<string, Names> = {
+    station: { en: 'Railway Station', hi: 'रेलवे स्टेशन', gu: 'રેલવે સ્ટેશન' },
+    fuel: { en: 'Petrol Pump', hi: 'पेट्रोल पंप', gu: 'પેટ્રોલ પંપ' },
+    temple: { en: 'Mandir', hi: 'मंदिर', gu: 'મંદિર' },
+    school: { en: 'School', hi: 'विद्यालय', gu: 'શાળા' },
+    college: { en: 'College', hi: 'महाविद्यालय', gu: 'મહાવિદ્યાલય' },
+    hospital: { en: 'Hospital', hi: 'अस्पताल', gu: 'દવાખાનું' },
+  };
+  for (const m of w.landmarks) {
+    const near = nearestRoad(m.x, m.z, 80);
+    if (!near) continue;
+    const road = near.road, i = Math.min(near.i, road.pts.length - 2);
     const h = headingOf(road.pts[i], road.pts[i + 1]), l = left(h);
-    const p = road.pts[i], y = road.y[i];
-    const prof = PROFILES.nh;
-    boxes.push({ k: 'canopy', x: r1(p.x), y: r2(y + 6.8), z: r1(p.z), hx: 9, hy: 0.6, hz: prof.half + 3, rot: r2(h), solid: 0 });
-    for (const off of [0, prof.half - 0.6, -(prof.half - 0.6)]) {
-      const x = p.x + l.x * off, z = p.z + l.z * off;
-      const hw = off === 0 ? prof.median - 0.2 : 0.6;
-      boxes.push({ k: 'island', x: r2(x), y: r2(y + 0.15), z: r2(z), hx: 8, hy: 0.15, hz: r2(hw), rot: r2(h), solid: 1 });
-      boxes.push({ k: 'booth', x: r2(x), y: r2(y + 1.5), z: r2(z), hx: 1.4, hy: 1.2, hz: r2(Math.min(hw, 0.6)), rot: r2(h), solid: 1 });
-      boxes.push({ k: 'pillar', x: r2(x + Math.cos(h) * 6), y: r2(y + 3.4), z: r2(z - Math.sin(h) * 6), hx: 0.3, hy: 3.4, hz: 0.3, rot: r2(h), solid: 1 });
-    }
-    const f = { x: Math.cos(h), z: -Math.sin(h) };
-    for (const dir of [1, -1]) {
-      const sx = p.x - f.x * 70 * dir + l.x * (prof.half + 3) * dir, sz = p.z - f.z * 70 * dir + l.z * (prof.half + 3) * dir;
-      signs.push({ k: 'toll', x: r1(sx), y: r2(w.terrain(sx, sz)), z: r1(sz), h: r2(dir > 0 ? h : h + Math.PI), cls: 'nh', ref: road.ref, rows: [{ n: w.toll.names }] });
-    }
-  }
-
-  // --- Hazira port: container stacks behind the quay, ship-to-shore cranes on it
-  if (w.port) {
-    const P = w.port;
-    const rng2 = new Rng(77);
-    const toWorld = (u: number, v: number) => ({ x: P.x + u * P.ax - v * P.az, z: P.z + u * P.az + v * P.ax });
-    const quayV = -P.halfDepth, inV = 1;
-    const rot = Math.atan2(-P.az, P.ax); // heading of +u
-    boxes.push({ k: 'pad', x: r2(P.x), y: r2(P.y - 0.5), z: r2(P.z), hx: P.halfLen, hy: 0.5, hz: r2(P.halfDepth), rot: r2(rot), solid: 1 });
-    for (let bu = -P.halfLen + 20; bu < P.halfLen - 60; bu += 64) {
-      if (Math.abs(bu + 26) < 40) continue; // a gate road through the middle
-      for (let bv = 0; bv < 2; bv++) {
-        const v0 = quayV + inV * (40 + bv * 30);
-        for (let row = 0; row < 8; row++) for (let col = 0; col < 4; col++) {
-          const u = bu + col * 13, v = v0 + inV * row * 2.6;
-          if (Math.abs(v) > P.halfDepth - 6) continue;
-          const n = rng2.int(1, 4);
-          const c = toWorld(u + 6.1, v);
-          for (let k = 0; k < n; k++) boxes.push({ k: 'container', x: r2(c.x), y: r2(P.y + 1.3 + k * 2.6), z: r2(c.z), hx: 6.1, hy: 1.29, hz: 1.21, rot: r2(rot), c: rng2.int(0, 7), solid: 0 });
-          // one invisible solid box covers the whole stack
-          boxes.push({ k: 'solid', x: r2(c.x), y: r2(P.y + 1.3 * n), z: r2(c.z), hx: 6.1, hy: r2(1.3 * n), hz: 1.21, rot: r2(rot), solid: 1 });
+    const side = (m.x - road.pts[i].x) * l.x + (m.z - road.pts[i].z) * l.z > 0 ? 1 : -1;
+    const off = road.prof.half + VERGE + 1.2;
+    const sx = road.pts[i].x + l.x * off * side, sz = road.pts[i].z + l.z * off * side;
+    if (roadClear(sx, sz, 0.5) && nodeClear(sx, sz, 2)) signs.push({ k: 'town', x: r1(sx), y: r2(w.terrain(sx, sz)), z: r1(sz), h: r2(side > 0 ? h : h + Math.PI), cls: 'lane', rows: [{ n: BOARD[m.k] }] });
+    if (m.k === 'station') {
+      // a platform each side of the line, 300 m long
+      let best: { k: number; i: number; d: number } | null = null;
+      w.rail.forEach((line, k) => line.forEach((p, j) => { const d = Math.hypot(p.x - m.x, p.z - m.z); if (d < 150 && (!best || d < best.d)) best = { k, i: j, d }; }));
+      if (best) {
+        const { k, i: j } = best as { k: number; i: number; d: number };
+        const line = w.rail[k];
+        for (let q = Math.max(1, j - 18); q < Math.min(line.length - 1, j + 18); q++) {
+          const a = line[q - 1], c = line[q + 1];
+          const hh = headingOf(a, c), ll = left(hh);
+          for (const sd of [1, -1]) {
+            const x = line[q].x + ll.x * 6.2 * sd, z = line[q].z + ll.z * 6.2 * sd;
+            if (!roadClear(x, z, 3)) continue;
+            boxes.push({ k: 'pad', x: r2(x), y: r2(w.terrain(line[q].x, line[q].z) + 0.45), z: r2(z), hx: 4.3, hy: 0.45, hz: 2.6, rot: r2(hh), solid: 1 });
+            rectCells(x, z, 4.5, 2.8, hh, (kk) => { occ.add(kk); });
+          }
         }
       }
-    }
-    for (const cu of [-120, -20, 80]) {
-      for (const [du, dv] of [[-9, 0], [9, 0], [-9, 16], [9, 16]]) {
-        const c = toWorld(cu + du, quayV + inV * (4 + dv));
-        boxes.push({ k: 'crane', x: r2(c.x), y: r2(P.y + 20), z: r2(c.z), hx: 0.7, hy: 20, hz: 0.7, rot: r2(rot), c: 0, solid: 1 });
-      }
-      for (const du of [-9, 9]) {
-        const c = toWorld(cu + du, quayV + inV * 4 - inV * 14);
-        boxes.push({ k: 'beam', x: r2(c.x), y: r2(P.y + 40), z: r2(c.z), hx: 0.8, hy: 0.9, hz: 34, rot: r2(rot), c: 0, solid: 0 });
-      }
-      const c = toWorld(cu, quayV + inV * 12);
-      boxes.push({ k: 'beam', x: r2(c.x), y: r2(P.y + 30), z: r2(c.z), hx: 10, hy: 1.2, hz: 9, rot: r2(rot), c: 1, solid: 0 });
-    }
-  }
-
-  // --- Dandi: a salt-march memorial (an original design) near the beach
-  {
-    const d = placeById.get('dandi');
-    let at: P2 | null = null;
-    if (d)
-    for (let r = 0; r < 600 && !at; r += 15) for (let k = 0; k < 12 && !at; k++) {
-      const a = (k / 12) * Math.PI * 2;
-      const x = d.x + Math.cos(a) * r, z = d.z + Math.sin(a) * r;
-      if (siteClear(x, z, 8, 8, 0, VERGE + 3)) at = { x, z };
-    }
-    if (at) {
-      rectCells(at.x, at.z, 8, 8, 0, (k) => { occ.add(k); });
-      const y = w.terrain(at.x, at.z);
-      boxes.push({ k: 'plinth', x: r1(at.x), y: r2(y + 0.6), z: r1(at.z), hx: 7, hy: 0.6, hz: 7, rot: 0, solid: 1 });
-      boxes.push({ k: 'plinth', x: r1(at.x), y: r2(y + 1.6), z: r1(at.z), hx: 4, hy: 0.4, hz: 4, rot: 0, solid: 1 });
-      boxes.push({ k: 'pillar', x: r1(at.x), y: r2(y + 2 + 9), z: r1(at.z), hx: 1.1, hy: 9, hz: 1.1, rot: 0, solid: 1 });
-      boxes.push({ k: 'crystal', x: r1(at.x), y: r2(y + 2 + 18 + 2.2), z: r1(at.z), hx: 2.2, hy: 2.2, hz: 2.2, rot: 0, solid: 0 });
     }
   }
 
@@ -601,11 +494,11 @@ const inTile = (x: number, z: number, tx: number, tz: number) => Math.floor(x / 
 
 /** Props bucketed by tile (built once per map). */
 type TileProps = { buildings: number[][]; fill: number[][]; trees: number[][]; signs: Sign[]; boxes: Box[]; wires: number[][] };
-const byTileCache = new Map<MapId, Map<string, TileProps>>();
+let byTileCache: Map<string, TileProps> | null = null;
 function tileProps(tx: number, tz: number) {
-  let byTile = byTileCache.get(activeMap().id);
+  let byTile = byTileCache;
   if (!byTile) {
-    byTileCache.set(activeMap().id, (byTile = new Map()));
+    byTileCache = byTile = new Map();
     const pr = getProps();
     const get = (x: number, z: number) => {
       const k = `${Math.floor(x / WORLD.tile)},${Math.floor(z / WORLD.tile)}`;
@@ -646,10 +539,13 @@ export function makeTile(tx: number, tz: number): TileData {
   const n = cells + 1;
   const h = new Int16Array(n * n);
   const g = new Uint8Array(n * n);
+  const c = new Uint8Array(n * n * 3);
   for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
     const x = x0 + i * step, z = z0 + j * step;
     h[j * n + i] = Math.round(w.terrain(x, z) * 100);
     g[j * n + i] = w.ground(x, z);
+    const col = w.colour(x, z);
+    for (let q = 0; q < 3; q++) c[(j * n + i) * 3 + q] = Math.round(col[q] * 255);
   }
 
   const roads: RoadPiece[] = [];
@@ -683,10 +579,11 @@ export function makeTile(tx: number, tz: number): TileData {
       }
       // footpaths where the street runs through the built-up town
       const walk: [number, number][] = [];
-      if (road.cls !== 'nh' && road.id !== 'depot-lane') {
+      // (paved footpaths only along the main streets of the town centres: elsewhere the road edge is earth)
+      if (road.cls !== 'nh' && road.cls !== 'lane' && road.id !== 'depot-lane') {
         let wa = -1;
         for (let i = i0; i <= i1; i++) {
-          const on = !road.deck[i] && w.density(road.pts[i].x, road.pts[i].z) > (road.cls === 'lane' ? 0.2 : 0.1);
+          const on = !road.deck[i] && w.density(road.pts[i].x, road.pts[i].z) > 0.22;
           if (on && wa < 0) wa = i - i0;
           if ((!on || i === i1) && wa >= 0) { const e = on ? i - i0 : i - i0 - 1; if (e - wa >= 2) walk.push([wa, e]); wa = -1; }
         }
@@ -719,7 +616,7 @@ export function makeTile(tx: number, tz: number): TileData {
   const pr = tileProps(tx, tz);
   return {
     v: TILE_VERSION, tx, tz, x0, z0, size, cells,
-    h: b64(new Uint8Array(h.buffer)), g: b64(g), roads, discs,
+    h: b64(new Uint8Array(h.buffer)), g: b64(g), c: b64(c), roads, discs,
     buildings: pr.buildings.flat(), fill: pr.fill.flat(), trees: pr.trees.flat(), rail, wires: pr.wires, signs: pr.signs, boxes: pr.boxes,
   };
 }
@@ -730,7 +627,7 @@ export function makeIndex(): WorldIndex {
   const every = (pts: P2[], k: number) => pts.filter((_, i) => i % k === 0 || i === pts.length - 1).flatMap((p) => [r1(p.x), r1(p.z)]);
   const ring = (pts: P2[]) => pts.flatMap((p) => [Math.round(p.x), Math.round(p.z)]);
   return {
-    v: TILE_VERSION, map: w.map, tile: WORLD.tile, scale: WORLD.scale, water: WORLD.water, tiles: w.tiles, bounds: w.bounds,
+    v: TILE_VERSION, tile: WORLD.tile, scale: WORLD.scale, water: WORLD.water, tiles: w.tiles, bounds: w.bounds,
     places: w.places.map((p) => ({ id: p.id, n: p.names, kind: p.kind, x: r1(p.x), z: r1(p.z), r: p.radius })),
     roads: w.roads.map((r) => ({ id: r.id, cls: r.cls, ref: r.ref, n: r.names, half: r.prof.half, p: every(r.pts, r.cls === 'lane' ? 4 : 2), from: r.from, to: r.to })),
     sea: w.sea.map(ring), lakes: w.water.map(ring), rail: w.rail.map((l) => every(l, 4)),

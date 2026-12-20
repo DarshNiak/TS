@@ -2,7 +2,7 @@
 // (big roads count as shorter, like a GPS), and a drivable line in the left-hand lane (India
 // keeps left). Used by the autopilot now and the GPS later (M4). Works on the map index, so it
 // runs in the browser and in tests alike.
-import type { RoadClass } from '../data/navsari';
+import type { RoadClass } from '../data/map';
 import { lengths, resample, type P2 } from './geo';
 import { laneOffset, PROFILES } from './profiles';
 import type { WorldIndex } from './tiles';

@@ -64,7 +64,7 @@ export function buildYard(scene: THREE.Scene): void {
   walls.position.y = 4;
   const roof = new THREE.Mesh(new THREE.BoxGeometry(31, 0.5, 19), new THREE.MeshStandardMaterial({ color: 0x3c6e8f, roughness: 0.6, metalness: 0.3 }));
   roof.position.y = 8.25;
-  const sign = new THREE.Mesh(new THREE.PlaneGeometry(14, 2.2), new THREE.MeshStandardMaterial({ map: textTexture('RTE LOGISTICS · NAVSARI', '#ffffff', 10, '#e8742a'), roughness: 0.6 }));
+  const sign = new THREE.Mesh(new THREE.PlaneGeometry(14, 2.2), new THREE.MeshStandardMaterial({ map: textTexture('RTE LOGISTICS · AMALSAD', '#ffffff', 10, '#e8742a'), roughness: 0.6 }));
   sign.position.set(0, 6.4, 9.01);
   shed.add(walls, roof, sign);
   for (const o of shed.children) { o.castShadow = true; o.receiveShadow = true; }

@@ -1,9 +1,10 @@
 import { beforeAll, describe, expect, it } from 'vitest';
-import { WORLD } from '../src/data/navsari';
+import { WORLD } from '../src/data/map';
 import { YARD } from '../src/data/yard';
 import { createWorld, initPhysics, RAPIER } from '../src/sim/physics';
 import { getWorld, UNDER } from '../src/world/pipeline';
 import { surface } from '../src/world/roadmesh';
+import { RoadGraph } from '../src/world/route';
 import { tileColliders } from '../src/world/stream';
 import { getProps, makeIndex, makeTile, tileHeights } from '../src/world/tiles';
 
@@ -33,15 +34,15 @@ describe('world pipeline', () => {
     }
   });
 
-  it('is built from the real map: thousands of roads, the big rivers bridged', () => {
-    expect(w.roads.length).toBeGreaterThan(3000);
-    expect(w.nodes.filter((n) => n.arms.length >= 3).length).toBeGreaterThan(1800);
+  it('is built from the real map: Amalsad to Bilimora at true size, the Kaveri bridged', () => {
+    expect(w.roads.length).toBeGreaterThan(1500);
+    expect(w.nodes.filter((n) => n.arms.length >= 3).length).toBeGreaterThan(800);
     const km = (cls: string) => w.roads.filter((r) => r.cls === cls).reduce((a, r) => a + r.s[r.s.length - 1], 0) / 1000;
-    expect(km('nh')).toBeGreaterThan(50);
-    expect(km('lane')).toBeGreaterThan(25);
-    // NH 48 crosses the Purna, the Ambika and the Mindhola on bridges
-    const nh48 = w.roads.filter((r) => r.ref === 'NH 48');
-    expect(nh48.reduce((a, r) => a + r.bridges.length, 0)).toBeGreaterThanOrEqual(3);
+    expect(km('sh')).toBeGreaterThan(20);
+    expect(km('lane')).toBeGreaterThan(100);
+    // the state highway from Amalsad crosses the Kaveri into Bilimora on a bridge
+    const sh = w.roads.filter((r) => r.ref === 'SH 704');
+    expect(sh.reduce((a, r) => a + r.bridges.length, 0)).toBeGreaterThanOrEqual(1);
     for (const r of w.roads) for (const b of r.bridges) {
       const mid = Math.round((b.i0 + b.i1) / 2);
       expect(r.y[mid], r.id).toBeGreaterThan(WORLD.water + 4);
@@ -50,8 +51,23 @@ describe('world pipeline', () => {
     let wet = 0;
     for (const r of w.roads) r.pts.forEach((p, i) => { if (w.waterDist(p.x, p.z) < -1 && !r.deck[i]) wet++; });
     expect(wet).toBeLessThan(20);
-    // every place resolves to a junction for routes
-    for (const p of w.places) expect(w.alias[p.id], p.id).toBeTruthy();
+    // every place resolves to a junction and a route from the depot reaches it
+    const graph = new RoadGraph(makeIndex());
+    for (const p of w.places) {
+      expect(w.alias[p.id], p.id).toBeTruthy();
+      expect(graph.route('depot', p.id), p.id).toBeTruthy();
+    }
+    // Amalsad is about 5.6 km north of Bilimora and the depot sits on its west side
+    const am = w.places.find((q) => q.id === 'amalsad')!, bi = w.places.find((q) => q.id === 'bilimora')!;
+    expect(Math.hypot(am.x, am.z)).toBeLessThan(1500);
+    expect(Math.hypot(bi.x - am.x, bi.z - am.z)).toBeGreaterThan(5000);
+    expect(Math.hypot(bi.x - am.x, bi.z - am.z)).toBeLessThan(6500);
+    // the land: mostly orchards, real footprints, landmarks
+    expect(w.footprints.length).toBeGreaterThan(29000);
+    expect(w.landmarks.some((l) => l.k === 'station')).toBe(true);
+    let trees = 0, n = 0;
+    for (let x = -1000; x < 5000; x += 97) for (let z = -1800; z < 7400; z += 97) { n++; if (w.cover(x, z) === 10) trees++; }
+    expect(trees / n).toBeGreaterThan(0.4);
   });
 
   it('puts the terrain just under the road surface and the depot level with the yard', () => {
@@ -72,18 +88,20 @@ describe('world pipeline', () => {
     const w = getWorld();
     const p = getProps();
     expect(p.buildings.length + p.fill.length).toBeGreaterThan(20000);
-    expect(p.trees.length).toBeGreaterThan(20000);
+    expect(p.trees.length).toBeGreaterThan(200000);
     const dir = p.signs.filter((s) => s.k === 'dir');
-    expect(dir.length).toBeGreaterThan(200);
-    // Navsari is built up, the fields east of the depot are not
-    const nav = w.places.find((q) => q.id === 'navsari')!;
-    expect(w.density(nav.x, nav.z)).toBeGreaterThan(0.15);
+    expect(dir.length).toBeGreaterThan(80);
+    // Bilimora and Amalsad are built up
+    for (const id of ['bilimora', 'amalsad']) {
+      const q = w.places.find((q) => q.id === id)!;
+      expect(w.density(q.x, q.z), id).toBeGreaterThan(0.15);
+    }
     for (const s of p.signs) for (const r of s.rows) {
       expect(r.n.hi).toMatch(/[\u0900-\u097F]/);
       expect(r.n.gu).toMatch(/[\u0A80-\u0AFF]/);
     }
-    // Navsari's junction sign going north names Surat
-    expect(p.signs.some((s) => s.k === 'dir' && s.rows.some((r) => r.n.en === 'Surat'))).toBe(true);
+    // junction signs name Bilimora
+    expect(p.signs.some((s) => s.k === 'dir' && s.rows.some((r) => r.n.en === 'Bilimora'))).toBe(true);
     for (let k = 0; k < p.buildings.length; k += 3) {
       const [x, z] = p.buildings[k];
       w.roadGrid.near(x, z, 12, (r, _i, _t, d) => expect(d, `building at ${x},${z} on ${r.id}`).toBeGreaterThan(r.prof.half));
@@ -98,6 +116,7 @@ describe('world pipeline', () => {
     const idx = makeIndex();
     expect(idx.tiles.length).toBe(w.tiles.length);
     expect(JSON.parse(JSON.stringify(a)).h).toBe(a.h);
+    expect(a.c.length).toBeGreaterThan(100); // satellite colour per vertex
   });
 });
 

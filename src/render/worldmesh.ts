@@ -1,10 +1,11 @@
-// Draws the streamed map tiles: terrain coloured by ground type, roads with paint, bridges,
-// buildings with detailed facades, sunshades, parapets, stair rooms and rooftop water tanks, trees (neem-like broadleaf, coconut
-// palms, chikoo/mango orchards), signs, the toll plaza, Hazira's containers and cranes, the
-// Dandi memorial, and one sea that fills the coast and the river channels.
+// Draws the streamed map tiles: terrain in the ground's real colours (from the satellite image,
+// blended with the ground type), roads with paint, bridges, buildings with detailed facades,
+// sunshades, parapets, stair rooms and rooftop water tanks, village houses with clay-tile roofs,
+// trees (chikoo and mango orchards, neem-like shade trees, coconut palms), station platforms,
+// signs, and one water plane that fills the river channels.
 import * as THREE from 'three/webgpu';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { WORLD } from '../data/navsari';
+import { WORLD } from '../data/map';
 import { hash1, noise2 } from '../world/geo';
 import { Rng } from '../sim/rng';
 import { roadVisual, type Mesh } from '../world/roadmesh';
@@ -17,7 +18,7 @@ import { signArt } from './signs';
 const GROUND_COLOURS: [number, number, number][] = [
   [0.4, 0.52, 0.26], // grass
   [0.33, 0.5, 0.2], // green crop
-  [0.62, 0.55, 0.34], // dry crop / stubble
+  [0.5, 0.5, 0.3], // dry crop, stubble and cane
   [0.84, 0.78, 0.6], // sand
   [0.52, 0.43, 0.31], // dirt verge
   [0.47, 0.43, 0.37], // town ground: trodden earth and dust
@@ -31,6 +32,10 @@ const GROUND_COLOURS: [number, number, number][] = [
 // bare cement grey
 const BUILDING_COLOURS = [0xece4d2, 0xe6d3a8, 0xead48e, 0xdfa98e, 0xa9c8d6, 0xbcd4b0, 0xe2b9c0, 0xd6a874, 0xb8b3a9, 0xf0ece4].map((c) => new THREE.Color(c));
 const ROOF_GREY = new THREE.Color(0x9c9a94);
+// Mangalore clay tiles: terracotta, weathered darker and greyer with age
+const TILE_COLOURS = [0xa8553a, 0x9a4b34, 0x8c5040, 0xb0644a, 0x7e4a3c].map((c) => new THREE.Color(c));
+/** How much of each ground type's colour comes from the satellite image (the rest from the palette). */
+const SAT_SHARE = [0.6, 0.65, 0.55, 0.3, 0.2, 0.3, 0, 0.35, 0.7, 0.6];
 const WHITE = new THREE.Color(1, 1, 1);
 
 /** Which of the 16 shopfronts a bay shows: an integer hash, so neighbours rarely repeat. */
@@ -178,6 +183,27 @@ function concreteTexture(): THREE.CanvasTexture {
   return t;
 }
 
+/** Clay roof tiles in rows (u across the slope, v up it, 1 m units). */
+function tileRoofTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const g = c.getContext('2d')!;
+  const rng = new Rng(13);
+  g.fillStyle = '#e9e2dc'; g.fillRect(0, 0, 64, 64);
+  for (let r = 0; r < 4; r++) for (let i = 0; i < 8; i++) {
+    const x = i * 8 + (r % 2) * 4, y = r * 16;
+    const v = 200 + Math.floor(rng.next() * 55);
+    g.fillStyle = `rgb(${v},${v - 8},${v - 14})`; g.fillRect(x, y, 7, 15);
+    g.fillStyle = 'rgba(0,0,0,0.28)'; g.fillRect(x, y + 13, 8, 3); // shadow under each course
+    g.fillStyle = 'rgba(0,0,0,0.12)'; g.fillRect(x + 6, y, 1, 15);
+  }
+  for (let i = 0; i < 40; i++) { g.fillStyle = 'rgba(40,40,30,0.12)'; g.fillRect(rng.next() * 64, rng.next() * 64, 2 + rng.next() * 5, 2 + rng.next() * 4); } // moss and soot
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
 /** Median: yellow-painted kerbs either side of a planted strip. */
 function medianTexture(): THREE.CanvasTexture {
   const c = document.createElement('canvas');
@@ -304,10 +330,14 @@ function treeGeometries() {
     fronds.push(f);
   }
   const palmCrown = mergeGeometries(fronds)!.translate(0, 7.5, 0);
-  const orchardTrunk = new THREE.CylinderGeometry(0.12, 0.18, 1.4, 5).translate(0, 0.7, 0);
-  const orchardCrown = new THREE.IcosahedronGeometry(1.9, 1).scale(1, 0.85, 1).translate(0, 2.6, 0);
+  // chikoo / mango: a short trunk under a dense dome about 6 m across that reaches low
+  const orchardTrunk = new THREE.CylinderGeometry(0.16, 0.24, 1.6, 5).translate(0, 0.8, 0);
+  const orchardCrown = new THREE.IcosahedronGeometry(3, 1).scale(1, 0.78, 1).translate(0, 3.4, 0);
   const shrub = new THREE.IcosahedronGeometry(0.75, 1).scale(1.1, 0.85, 1.1).translate(0, 0.75, 0);
-  return { trunk, crown, palmTrunk, palmCrown, orchardTrunk, orchardCrown, shrub };
+  // far away: the crowns alone, with fewer faces
+  const crownLow = new THREE.IcosahedronGeometry(2.6, 0).scale(1, 0.8, 1).translate(0, 4.6, 0);
+  const orchardLow = new THREE.IcosahedronGeometry(3, 0).scale(1, 0.78, 1).translate(0, 3.4, 0);
+  return { trunk, crown, palmTrunk, palmCrown, orchardTrunk, orchardCrown, shrub, crownLow, orchardLow };
 }
 
 export class WorldView implements TileView {
@@ -340,6 +370,7 @@ export class WorldView implements TileView {
       concrete: new THREE.MeshStandardMaterial({ color: 0xa9a59c, roughness: 0.9, side: THREE.DoubleSide }),
       facade: new THREE.MeshStandardMaterial({ vertexColors: true, map: facadeTexture(), roughness: 0.9 }),
       roof: new THREE.MeshStandardMaterial({ vertexColors: true, map: concreteTexture(), roughness: 0.95 }),
+      tiles: new THREE.MeshStandardMaterial({ vertexColors: true, map: tileRoofTexture(), roughness: 0.85, side: THREE.DoubleSide }),
       tank: new THREE.MeshStandardMaterial({ color: 0x1d1f22, roughness: 0.6 }),
       trunk: new THREE.MeshStandardMaterial({ color: 0x5a4434, roughness: 1 }),
       leaves: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, flatShading: true }),
@@ -422,6 +453,7 @@ export class WorldView implements TileView {
     const cells = Math.floor(t.cells / k0), n = cells + 1, step = (t.size / t.cells) * k0;
     const h = tileHeights(t);
     const gr = unb64(t.g);
+    const sat = t.c ? unb64(t.c) : null;
     const pos = new Float32Array(n * n * 3), col = new Float32Array(n * n * 3), uv = new Float32Array(n * n * 2);
     for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
       const k = j * n + i;
@@ -438,6 +470,8 @@ export class WorldView implements TileView {
         const g = smooth01(0.5, 0.75, noise2(x / 19, z / 19, 11)), e = smooth01(0.4, 0.7, noise2(x / 9 + 40, z / 9, 5));
         c = mix3(mix3(c, PACKED_EARTH, e * 0.7), GRASS_PATCH, g * 0.75);
       }
+      // the real colour of the ground there, from above: field by field, orchard by orchard
+      if (sat) c = mix3(c, [sat[src * 3] / 255, sat[src * 3 + 1] / 255, sat[src * 3 + 2] / 255], SAT_SHARE[gr[src]] ?? 0.5);
       const v = 0.86 + 0.22 * noise2(x / 37, z / 37, 3) + 0.06 * (hash1(Math.round(x * 7 + z * 13)) - 0.5);
       // the palette is written in sRGB; vertex colours are linear
       col.set([lin(c[0] * v), lin(c[1] * v), lin(c[2] * v)], k * 3);
@@ -466,7 +500,7 @@ export class WorldView implements TileView {
     const nFront = t.buildings.length;
     const b = t.fill?.length ? [...t.buildings, ...t.fill] : t.buildings;
     if (!b.length) return;
-    const pos: number[] = [], uv: number[] = [], col: number[] = [], idxF: number[] = [], idxR: number[] = [], idxS: number[] = [], idxM: number[] = [];
+    const pos: number[] = [], uv: number[] = [], col: number[] = [], idxF: number[] = [], idxR: number[] = [], idxS: number[] = [], idxM: number[] = [], idxT: number[] = [];
     const tanks: THREE.Matrix4[] = [];
     type V3 = number[];
     /** A quad; shades per corner (or one for all) darken the colour for baked occlusion. */
@@ -512,6 +546,28 @@ export class WorldView implements TileView {
         if (nu * (u0 + u1) + nv * (v0 + v1) < 0) { nu = -nu; nv = -nv; }
         return [nu, nv];
       };
+      if (style === 4) {
+        // village house: plastered walls (a door and a window), a clay-tile roof with eaves
+        const wallTop = Math.min(y1, y0 + 3.1);
+        sides.forEach(([u0, v0, u1, v1, len], si) => {
+          const bays = Math.max(1, Math.round(len / 4)), off = shopCell(id, si + 4, 1) % 4;
+          quad([P(u0, v0, base), P(u1, v1, base), P(u1, v1, wallTop), P(u0, v0, wallTop)], [[off / 4, 0], [(off + bays) / 4, 0], [(off + bays) / 4, 0.25], [off / 4, 0.25]], c, idxF, [0.62, 0.62, 0.95, 0.95]);
+        });
+        // gable roof: ridge along the long side (u), eaves 0.5 m out, pitch about 25°
+        const ev = 0.5, rise = Math.min(2.4, (hd + ev) * 0.47), yr = wallTop + rise, ye = wallTop - 0.12;
+        const tc = TILE_COLOURS[id % TILE_COLOURS.length].clone().multiplyScalar(0.85 + 0.2 * hash1(id, 24));
+        const slope = Math.hypot(hd + ev, rise);
+        for (const sd of [1, -1]) {
+          const n = [0, (hd + ev), 0];
+          const nn = N(0, sd * rise / slope);
+          face([P(-hw - ev, sd * (hd + ev), ye), P(hw + ev, sd * (hd + ev), ye), P(hw + ev, 0, yr), P(-hw - ev, 0, yr)], [nn[0], n[1] / slope, nn[2]], [[0, 0], [w + 2 * ev, 0], [w + 2 * ev, slope], [0, slope]], tc, idxT);
+        }
+        // gable ends: the wall carried up to the ridge (a triangle as a quad with two corners together)
+        for (const su of [1, -1]) {
+          face([P(su * hw, -hd, wallTop), P(su * hw, hd, wallTop), P(su * hw, 0, yr - 0.15), P(su * hw, 0, yr - 0.15)], N(su, 0), [[0, 0.25], [1, 0.25], [0.5, 0.4], [0.5, 0.4]], c, idxF, 0.9);
+        }
+        continue;
+      }
       if (style === 2) {
         // sheds: corrugated sheet walls and roof
         for (const [u0, v0, u1, v1, len] of sides) quad([P(u0, v0, base), P(u1, v1, base), P(u1, v1, y1), P(u0, v0, y1)], [[0, 0], [len / 2, 0], [len / 2, hh / 2], [0, hh / 2]], c, idxM, [0.7, 0.7, 1, 1]);
@@ -610,13 +666,11 @@ export class WorldView implements TileView {
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
     g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-    g.setIndex([...idxF, ...idxR, ...idxS, ...idxM]);
-    g.addGroup(0, idxF.length, 0);
-    g.addGroup(idxF.length, idxR.length, 1);
-    g.addGroup(idxF.length + idxR.length, idxS.length, 2);
-    g.addGroup(idxF.length + idxR.length + idxS.length, idxM.length, 3);
+    g.setIndex([...idxF, ...idxR, ...idxS, ...idxM, ...idxT]);
+    let at = 0;
+    [idxF, idxR, idxS, idxM, idxT].forEach((l, k) => { g.addGroup(at, l.length, k); at += l.length; });
     g.computeVertexNormals();
-    const mesh = new THREE.Mesh(g, [this.mats.facade, this.mats.roof, this.mats.shops, this.mats.sheet]);
+    const mesh = new THREE.Mesh(g, [this.mats.facade, this.mats.roof, this.mats.shops, this.mats.sheet, this.mats.tiles]);
     mesh.castShadow = mesh.receiveShadow = true;
     root.add(mesh);
     if (tanks.length) {
@@ -627,38 +681,62 @@ export class WorldView implements TileView {
     }
   }
 
+  /**
+   * Trees, instanced by kind. A tile can hold several thousand orchard trees, so they come in
+   * two levels of detail: near the camera rounded crowns on trunks that cast shadows, further
+   * off plain crowns without trunks or shadows (an LOD per 500 m block).
+   */
   private plantTrees(t: TileData, root: THREE.Group): void {
     const tr = t.trees;
-    const kinds: { m: THREE.Matrix4; c: THREE.Color }[][] = [[], [], [], []];
+    // four 500 m blocks per tile, each its own LOD around its centre
+    const B = t.size / 2;
+    type Item = { m: THREE.Matrix4; c: THREE.Color };
+    const blocks = Array.from({ length: 4 }, () => [[], [], [], []] as Item[][]);
     const q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
     for (let k = 0; k < tr.length; k += 5) {
       if (this.treeShare < 1 && hash1(k, 3) > this.treeShare) continue;
       const [x, y, z, s, kind] = tr.slice(k, k + 5);
+      const bi = Math.min(1, Math.max(0, Math.floor((x - t.x0) / B))), bj = Math.min(1, Math.max(0, Math.floor((z - t.z0) / B)));
+      const ox = t.x0 + (bi + 0.5) * B, oz = t.z0 + (bj + 0.5) * B;
       q.setFromAxisAngle(up, hash1(k) * Math.PI * 2);
-      const m = new THREE.Matrix4().compose(new THREE.Vector3(x, y - 0.1, z), q, new THREE.Vector3(s, s, s));
+      const m = new THREE.Matrix4().compose(new THREE.Vector3(x - ox, y - 0.1, z - oz), q, new THREE.Vector3(s, s * (0.9 + 0.2 * hash1(k, 7)), s));
       const g = 0.75 + 0.4 * hash1(k, 5);
       // oleanders: dark green, every few in flower (pink, white or red)
       const bloom = [[0.85, 0.35, 0.55], [0.9, 0.85, 0.85], [0.75, 0.2, 0.25]][Math.floor(hash1(k, 9) * 3)];
+      // chikoo and mango: deep glossy green, a few lighter with new leaves
       const c = kind === 3 ? (hash1(k, 8) < 0.3 ? new THREE.Color(bloom[0] * g, bloom[1] * g, bloom[2] * g) : new THREE.Color(0.14 * g, 0.3 * g, 0.12 * g))
-        : kind === 2 ? new THREE.Color(0.2 * g, 0.36 * g, 0.14 * g) : new THREE.Color(0.25 * g, 0.42 * g, 0.18 * g);
-      kinds[kind].push({ m, c });
+        : kind === 2 ? new THREE.Color(0.13 * g, 0.27 * g, 0.1 * g) : new THREE.Color(0.22 * g, 0.38 * g, 0.15 * g);
+      blocks[bj * 2 + bi][kind].push({ m, c });
     }
-    const make = (geo: THREE.BufferGeometry, mat: THREE.Material, list: { m: THREE.Matrix4; c: THREE.Color }[], tint: boolean) => {
+    const make = (into: THREE.Object3D, geo: THREE.BufferGeometry, mat: THREE.Material, list: Item[], tint: boolean, shadow: boolean) => {
       if (!list.length) return;
       const im = new THREE.InstancedMesh(geo, mat, list.length);
       list.forEach((e, i) => { im.setMatrixAt(i, e.m); if (tint) im.setColorAt(i, e.c); });
-      im.castShadow = true;
-      im.receiveShadow = true;
-      root.add(im);
+      im.castShadow = shadow;
+      im.receiveShadow = shadow;
+      im.computeBoundingSphere();
+      into.add(im);
     };
     const T = this.trees;
-    make(T.trunk, this.mats.trunk, kinds[0], false);
-    make(T.crown, this.mats.leaves, kinds[0], true);
-    make(T.palmTrunk, this.mats.trunk, kinds[1], false);
-    make(T.palmCrown, this.mats.palm, kinds[1], false);
-    make(T.orchardTrunk, this.mats.trunk, kinds[2], false);
-    make(T.orchardCrown, this.mats.leaves, kinds[2], true);
-    make(T.shrub, this.mats.leaves, kinds[3], true);
+    blocks.forEach((kinds, bk) => {
+      if (!kinds.some((l) => l.length)) return;
+      const near = new THREE.Group(), far = new THREE.Group();
+      make(near, T.trunk, this.mats.trunk, kinds[0], false, true);
+      make(near, T.crown, this.mats.leaves, kinds[0], true, true);
+      make(near, T.palmTrunk, this.mats.trunk, kinds[1], false, true);
+      make(near, T.palmCrown, this.mats.palm, kinds[1], false, true);
+      make(near, T.orchardTrunk, this.mats.trunk, kinds[2], false, true);
+      make(near, T.orchardCrown, this.mats.leaves, kinds[2], true, true);
+      make(near, T.shrub, this.mats.leaves, kinds[3], true, true);
+      make(far, T.crownLow, this.mats.leaves, kinds[0], true, false);
+      make(far, T.palmCrown, this.mats.palm, kinds[1], false, false);
+      make(far, T.orchardLow, this.mats.leaves, kinds[2], true, false);
+      const lod = new THREE.LOD();
+      lod.position.set(t.x0 + ((bk % 2) + 0.5) * B, 0, t.z0 + (Math.floor(bk / 2) + 0.5) * B);
+      lod.addLevel(near, 0);
+      lod.addLevel(far, 480);
+      root.add(lod);
+    });
   }
 
   /** Overhead power lines: concrete poles with a cross-arm, three sagging wires between them. */

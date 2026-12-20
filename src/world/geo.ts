@@ -1,7 +1,7 @@
 // Geometry helpers for the world pipeline: projection from latitude/longitude to game metres,
 // deterministic noise, polyline smoothing and resampling, and a spatial grid for "nearest
 // segment" queries. Pure functions, no randomness that is not seeded.
-import { WORLD, type LatLon } from '../data/navsari';
+import { WORLD, type LatLon } from '../data/map';
 
 export interface P2 { x: number; z: number }
 

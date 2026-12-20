@@ -28,8 +28,8 @@ import { JobPanel } from './ui/jobpanel';
 import { TouchControls } from './ui/touch';
 import { MapView } from './ui/map';
 import { WheelSetup } from './ui/wheelsetup';
-import { WORLD } from './data/navsari';
-import { chosenMap, MAP_LABEL } from './ui/mapchoice';
+import { WORLD } from './data/map';
+import { project } from './world/geo';
 import { RoadGraph } from './world/route';
 import { edgeWalls, WorldStream } from './world/stream';
 import type { TileData, WorldIndex } from './world/tiles';
@@ -86,15 +86,13 @@ async function boot(): Promise<void> {
     throw err;
   }
   const { renderer, backend } = made;
-  // the Navsari map, or ?track for the M0 test track
+  // the Amalsad - Bilimora map, or ?track for the M0 test track
   const onMap = !params.has('track');
-  // which map: ?map=amalsad, else the one picked on the map screen (Tab / 🗺)
-  const mapId = chosenMap(params);
   const low = quality.trees < 600;
   let index: WorldIndex | null = null;
   if (onMap) {
-    loading.textContent = `Loading ${MAP_LABEL[mapId]}…`;
-    [index] = await Promise.all([fetch(`./tiles/${mapId}/index.json`).then((r) => r.json() as Promise<WorldIndex>), loadSignFonts()]);
+    loading.textContent = 'Loading Amalsad – Bilimora…';
+    [index] = await Promise.all([fetch('./tiles/index.json').then((r) => r.json() as Promise<WorldIndex>), loadSignFonts()]);
   }
   const { scene, sun } = onMap ? buildSky(quality, low ? 1100 : 1700) : buildScene(quality);
   const hud = new Hud(host, backend);
@@ -126,11 +124,11 @@ async function boot(): Promise<void> {
   let map: MapView | null = null;
   if (index) {
     view = new WorldView(scene, low ? 0.45 : 1, low ? 2 : 1);
-    const source = { tile: (tx: number, tz: number) => fetch(`./tiles/${mapId}/${tx}_${tz}.json`).then((r) => { if (!r.ok) throw new Error(String(r.status)); return r.json() as Promise<TileData>; }) };
+    const source = { tile: (tx: number, tz: number) => fetch(`./tiles/${tx}_${tz}.json`).then((r) => { if (!r.ok) throw new Error(String(r.status)); return r.json() as Promise<TileData>; }) };
     stream = new WorldStream(index, source, session.world, view, { render: low ? 1000 : 1600, physics: 450 });
     edgeWalls(session.world, index);
     const p0 = truck.pose();
-    await stream.preload(p0.x, p0.z, 700, (d, n) => { loading.textContent = `Loading ${MAP_LABEL[mapId]}… ${d}/${n}`; });
+    await stream.preload(p0.x, p0.z, 700, (d, n) => { loading.textContent = `Loading Amalsad – Bilimora… ${d}/${n}`; });
     // build the views near the start before the first frame
     for (let k = 0; k < 12; k++) stream.update(p0.x, p0.z);
     map = new MapView(host, index);
@@ -165,9 +163,16 @@ async function boot(): Promise<void> {
   scene.add(model.root);
   const garage = new Garage(host, SPEC);
   buildYard(scene);
-  // ?spawn=surat: start somewhere else on the map
+  // ?spawn=bilimora (a town, or a node id), or ?at=lat,lon (the junction nearest a real place):
+  // start somewhere else on the map
   const spawn = params.get('spawn');
-  const spawnNode = spawn && index ? index.nodes.find((n) => n.id === (index!.alias?.[spawn] ?? spawn)) : null;
+  let spawnNode = spawn && index ? index.nodes.find((n) => n.id === (index!.alias?.[spawn] ?? spawn)) : null;
+  const at = params.get('at')?.split(',').map(Number);
+  if (at && at.length === 2 && index) {
+    const p = project([at[0], at[1]]);
+    let bd = Infinity;
+    for (const n of index.nodes) { const d = Math.hypot(n.x - p.x, n.z - p.z); if (n.kind === 'junction' && d < bd) { bd = d; spawnNode = n; } }
+  }
   const markers = buildMarkers(scene);
   const jobPanel = new JobPanel(host, () => !!touchUi);
   const rig = new CameraRig(renderer.domElement, host.clientWidth / host.clientHeight);

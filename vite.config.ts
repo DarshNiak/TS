@@ -10,34 +10,27 @@ const versionFile = {
   },
 };
 
-// map tiles: made by the world pipeline from src/data/navsari.ts and src/data/real/<map>.json, for
-// every map. Served on the fly by the dev server and written to dist/tiles/<map>/ by the build
-// (one JSON file per 1 km tile, plus index.json).
-const MAP_IDS = ['navsari', 'amalsad'];
+// map tiles: made by the world pipeline from src/data/map.ts and src/data/real/amalsad.json.
+// Served on the fly by the dev server and written to dist/tiles/ by the build (one JSON file per
+// 1 km tile, plus index.json).
 const worldTiles = {
   name: 'world-tiles',
   async configureServer(server: any) {
     server.middlewares.use(async (req: any, res: any, next: any) => {
-      const m = /\/tiles\/(\w+)\/(index|(-?\d+)_(-?\d+))\.json/.exec(req.url ?? '');
-      if (!m || !MAP_IDS.includes(m[1])) return next();
-      const data = await server.ssrLoadModule('/src/data/navsari.ts');
+      const m = /\/tiles\/(index|(-?\d+)_(-?\d+))\.json/.exec(req.url ?? '');
+      if (!m) return next();
       const mod = await server.ssrLoadModule('/src/world/tiles.ts');
-      data.useMap(m[1]);
-      const body = m[2] === 'index' ? mod.makeIndex() : mod.makeTile(Number(m[3]), Number(m[4]));
+      const body = m[1] === 'index' ? mod.makeIndex() : mod.makeTile(Number(m[2]), Number(m[3]));
       res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify(body));
     });
   },
   async generateBundle(this: any) {
-    const { useMap } = await import('./src/data/navsari');
     const { makeIndex, makeTile } = await import('./src/world/tiles');
-    for (const id of MAP_IDS) {
-      useMap(id as any);
-      const index = makeIndex();
-      this.emitFile({ type: 'asset', fileName: `tiles/${id}/index.json`, source: JSON.stringify(index) });
-      for (const [tx, tz] of index.tiles) {
-        this.emitFile({ type: 'asset', fileName: `tiles/${id}/${tx}_${tz}.json`, source: JSON.stringify(makeTile(tx, tz)) });
-      }
+    const index = makeIndex();
+    this.emitFile({ type: 'asset', fileName: 'tiles/index.json', source: JSON.stringify(index) });
+    for (const [tx, tz] of index.tiles) {
+      this.emitFile({ type: 'asset', fileName: `tiles/${tx}_${tz}.json`, source: JSON.stringify(makeTile(tx, tz)) });
     }
   },
 };

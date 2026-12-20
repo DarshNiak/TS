@@ -1,8 +1,7 @@
-// The region map (Tab, or 🗺 on phones): sea and coast, rivers, roads (NH48 in orange), towns
-// with their Gujarati names, the depot, and the truck. Plus the place line at the top of the
+// The map screen (Tab, or 🗺 on phones): rivers, railways, roads (state highways in yellow),
+// towns with their Gujarati names, the depot, and the truck. Plus the place line at the top of the
 // screen: which road you are on and the nearest town.
 import type { WorldIndex } from '../world/tiles';
-import { MAP_IDS, MAP_LABEL, MAP_SCALE, switchMap } from './mapchoice';
 
 export class MapView {
   private el: HTMLElement;
@@ -16,17 +15,8 @@ export class MapView {
     this.el = document.createElement('div');
     this.el.id = 'map';
     this.el.hidden = true;
-    const cur = index.map ?? 'navsari';
-    const scale = index.scale >= 1 ? 'true size 1:1, every building from the map data' : `map scale 1:${Math.round(1 / index.scale)}, signs show real km`;
-    const tabs = MAP_IDS.map((id) => `<button class="maptab ${id === cur ? 'on' : ''}" data-map="${id}">${MAP_LABEL[id]} <small>${MAP_SCALE[id]}</small></button>`).join('');
-    this.el.innerHTML = `<div class="card"><h2>South Gujarat · દક્ષિણ ગુજરાત</h2><div class="maptabs">${tabs}</div><canvas></canvas><p>Tab or 🗺 to close · ${scale} · map data © OpenStreetMap contributors, Overture Maps</p></div>`;
+    this.el.innerHTML = '<div class="card"><h2>Amalsad – Bilimora · અમલસાડ – બીલીમોરા</h2><canvas></canvas><p>Tab or 🗺 to close · true size, every road and building from the map data · map data © OpenStreetMap contributors, Overture Maps; land cover © ESA WorldCover; contains modified Copernicus Sentinel data 2025</p></div>';
     this.cv = this.el.querySelector('canvas')!;
-    for (const b of this.el.querySelectorAll<HTMLButtonElement>('button.maptab')) {
-      b.addEventListener('click', (e) => {
-        e.stopPropagation();
-        if (b.dataset.map !== cur) switchMap(b.dataset.map as typeof cur);
-      });
-    }
     this.el.addEventListener('click', () => this.toggle());
     host.appendChild(this.el);
     this.place = document.createElement('div');
@@ -160,7 +150,7 @@ export class MapView {
     }
     const onRoad = road && rd < road.half + 4;
     const inDepot = Math.abs(x) < 95 && z > -62 && z < 76;
-    const here = inDepot ? 'RTE depot, Navsari' : td < 0 ? `${town.n.en} · ${town.n.gu}` : `near ${town.n.en} · ${town.n.gu}`;
+    const here = inDepot ? 'RTE depot, Amalsad' : td < 0 ? `${town.n.en} · ${town.n.gu}` : `near ${town.n.en} · ${town.n.gu}`;
     const text = onRoad && !inDepot && road!.id !== 'depot-lane' ? `${road!.ref ? `<b>${road!.ref}</b> ` : ''}${road!.n.en} — ${here}` : here;
     if (text !== this.lastPlace) { this.place.innerHTML = text; this.lastPlace = text; }
   }

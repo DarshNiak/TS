@@ -1,5 +1,5 @@
 // A simple driver that follows a route: pure-pursuit steering and a speed target that slows
-// for bends and stops at the end. Used by the tests ("drive Navsari to Surat at 80 km/h") and
+// for bends and stops at the end. Used by the tests ("drive from Amalsad to Bilimora") and
 // the ?debug console; traffic-aware AI drivers come in M5. Pure: same inputs, same driving.
 import type { P2 } from '../world/geo';
 import type { RawInput } from './assist';

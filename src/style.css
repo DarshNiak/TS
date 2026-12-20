@@ -126,10 +126,6 @@ body.touch #job {
 #map h2 { margin: 0 0 6px; font-size: 15px; font-family: "RTE Sign", system-ui, sans-serif; }
 #map canvas { display: block; margin: 0 auto; border-radius: 6px; }
 #map p { margin: 6px 0 0; font-size: 11px; opacity: 0.7; }
-#map .maptabs { display: flex; gap: 6px; justify-content: center; margin: 0 0 6px; }
-#map .maptab { font: inherit; font-size: 12px; padding: 4px 10px; border-radius: 6px; border: 1px solid #3a4250; background: #222a35; color: #dfe6ee; cursor: pointer; }
-#map .maptab.on { background: #2f6fde; border-color: #2f6fde; color: #fff; }
-#map .maptab small { opacity: 0.75; }
 #place {
   position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); padding: 4px 12px; border-radius: 8px;
   background: rgba(10, 14, 20, 0.62); pointer-events: none; font: 600 13px "RTE Sign", system-ui, sans-serif; white-space: nowrap;

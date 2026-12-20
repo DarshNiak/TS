@@ -55,7 +55,7 @@ export class Session {
   private truckColliders: Set<number>;
 
   /**
-   * `map`: the depot stands in the Navsari map and the ground comes from map tiles (streamed in
+   * `map`: the depot stands in the map and the ground comes from map tiles (streamed in
    * by src/world/stream.ts); otherwise the yard sits on an endless flat test ground.
    */
   constructor(readonly spec: TruckSpec, readonly dt: number, firstJob = 0, readonly map = false) {

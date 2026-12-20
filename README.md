@@ -1,10 +1,11 @@
 # RTE Truck Simulator
 
-A browser truck-driving and logistics game set on Indian roads, starting in Navsari, Gujarat.
+A browser truck-driving and logistics game set on Indian roads, starting at Amalsad and Bilimora
+in Navsari district, Gujarat.
 Co-op is peer-to-peer (no game server), with Firebase for accounts and cloud saves.
 
 - Product requirements and build order: [RTE-Truck-Simulator-PRD.md](RTE-Truck-Simulator-PRD.md)
-- Current milestone: **M3 — Navsari world** (map phase 0: Navsari, the Dandi road, NH48 and the roads to Surat and Hazira port, streamed in 1 km tiles, with signs in English, Hindi and Gujarati). Done before it: M0 — Skeleton, M1 — Drive a truck (keyboard, gamepad, wheel and touch input), M2 — Trailers and cargo (coupling, jack-knifing, load, damage, the depot's delivery bays).
+- Current milestone: **M3 — the real world** (map phase 0: Amalsad to Bilimora at true size, built from open map, satellite and land-cover data, streamed in 1 km tiles, with signs in English, Hindi and Gujarati). Done before it: M0 — Skeleton, M1 — Drive a truck (keyboard, gamepad, wheel and touch input), M2 — Trailers and cargo (coupling, jack-knifing, load, damage, the depot's delivery bays).
 - Play the latest build: https://darshniak.github.io/TS/
 
 ## Develop
@@ -19,65 +20,66 @@ npm run e2e        # after a build: Playwright smoke check, screenshots in tests
 
 Address options: `?webgl` forces the WebGL2 backend, `?webgpu` forces WebGPU (even on a
 software adapter), `?nosw` skips the service worker, `?track` opens the M0 test track instead
-of the map, `?spawn=surat` starts at a junction of the road map (node ids such as `navsari`,
-`sachin`, `palsana`, `dandi`, `hazira`), `?truck=bhim-1618` drives that truck (ids below), and `?debug` puts the session on `window.__session`,
-plus `__teleport(x, z, heading)` and `__autopilot('surat')` (drives itself until you touch a
+of the map, `?spawn=bilimora` starts at a junction of the road map (place ids `amalsad`,
+`bilimora`, and the map-edge exits `navsari`, `gandevi`, `chikhli`, `valsad`), `?at=20.7772,72.9582`
+starts at the junction nearest that latitude and longitude, `?truck=bhim-1618` drives that truck (ids below), and `?debug` puts the session on `window.__session`,
+plus `__teleport(x, z, heading)` and `__autopilot('bilimora')` (drives itself until you touch a
 control) for the console.
 
-## The Navsari map (M3)
+## The map: Amalsad to Bilimora (M3)
 
-The map is built from real map data: every road, railway, river, creek, lake and stretch of
-coast in about 50 km around Navsari (OpenStreetMap, via Overture Maps), at **1:4** scale. Navsari
-to Surat is about 10 km of game road, eight minutes at the 80 km/h limiter, while signs and
-milestones show real kilometres. The game has some 3,400 roads and 1,800 junctions:
+One map, at **true size** (1:1): a 6.2 × 9.4 km box (20.750–20.835° N, 72.935–72.995° E) from
+north of Amalsad down over the Kaveri into Bilimora. The RTE depot stands on the west side of
+Amalsad on SH 179; leave by the gate in the south. Amalsad to Bilimora is 5.6 km as the crow flies,
+about 7.5 km by road down **SH 704**. Tab (🗺 on phones) opens the region map; the line at the
+bottom names the road you are on and the nearest town.
 
-- **NH 48**, four lanes and divided, from Vadodara's side past Palsana and Kadodara, south over
-  the Purna, Ambika and Mindhola bridges past the Boriach toll plaza towards Mumbai (the map ends
-  at a barrier each way);
-- state highways and district roads between Navsari, Surat, Sachin, Jalalpore, Gandevi,
-  Bilimora, Chikhli, Palsana and the villages, and the Hazira road to the container port;
-- town streets and lanes in the real street plan, with shops, houses and side streets as dense
-  as the real towns (from the real building footprints), footpaths, overhead power lines,
-  orchards, fields, palms near the coast, the Western Railway main line and the Dandi memorial.
+What is real and what is estimated:
 
-The RTE depot is on the east side of Navsari; leave by the gate in the south. Tab (🗺 on phones)
-opens the region map; the line at the bottom names the road you are on and the nearest town.
+- **Roads (real):** 2,144 roads, 232 km, 1,148 junctions, in the real street plan: 28 km of state
+  highway (SH 179, SH 704, SH 702, SH 88, SH 184, SH 15), 38 km of district and town roads and
+  164 km of village lanes, with the bridges over the Kaveri and the Ambika's creeks. Map data has no
+  measured widths here, so widths follow Indian Roads Congress standards: state highway 9.5 m,
+  district road 6.5 m, village lane 4 m.
+- **Buildings (real footprints, estimated heights):** 29,512 real building footprints as about
+  31,800 boxes, each where it stands (L-shapes and courtyards split into up to four boxes; a
+  footprint that overlaps a road in the data is moved back up to 3.5 m or left out). There are no
+  heights in the data, so floors are estimated from how built-up the block is: 2–4 floors in
+  Bilimora's core, 1–2 in the villages. Small single-storey village houses get clay-tiled
+  (Mangalore tile) roofs, big ones are sheds, and shops face the state highways and town roads.
+- **The land (real):** ESA WorldCover 10 m land cover says where the orchards are (about 60% of
+  the box: chikoo and mango), the fields (19%), built-up ground (11%) and water (5%). Some
+  268,000 trees stand on the orchard cells, with avenue trees along the highways and palms by
+  the houses. The ground's colour comes from a Sentinel-2 satellite image (January 2025) blended
+  with a palette, and its shape from the Copernicus 30 m elevation model.
+- **Rail and landmarks (real places, generic names):** the Western Railway main line through
+  Amalsad and Bilimora with station platforms, and the narrow-gauge Bilimora–Waghai line. Schools,
+  temples, hospitals, colleges and petrol pumps get roadside boards naming the kind of place only
+  (School, Mandir, Petrol Pump…), never a business name or brand.
+
+Google Maps and Street View were not used: their terms do not allow copying from them, so the map is
+built only from open data.
 
 How it is made:
 
-1. `tools/realmap/extract.py` downloads the map data for the area from Overture Maps
-   (roads, rail, water, land use and building footprints) into `tools/realmap/cache/`.
-2. `tools/realmap/build.py` turns it into `src/data/real/navsari.json` (1.3 MB): roads joined
-   into a graph and classed (NH, major, state highway, town street, lane), duplicate
-   carriageways and parallel service roads pruned, rail lines, sea and water polygons, land use,
-   and a 100 m grid of building cover and height.
-3. The world pipeline (`src/world/`) projects and scales it, fillets and smooths the roads, raises
-   bridges where they cross water, shapes the terrain (coastal plain, sea, creeks, road
-   corridors), places buildings, shops, trees, poles, signs and landmarks, and cuts it into
-   1 km tiles. The dev server makes tiles on request; the build writes them to
-   `dist/tiles/navsari/`. The game streams them: colliders for tiles within 450 m of the truck,
-   meshes out to the haze (1.6 km, 1 km on phones).
+1. `tools/realmap/extract.py` downloads the area from Overture Maps (roads, rail, water, land use,
+   building footprints, place names and points of interest) and warps ESA WorldCover, a
+   Sentinel-2 true-colour image and the Copernicus DEM onto one grid, into `tools/realmap/cache/`
+   (needs `pyarrow`, `shapely`, `numpy`, `rasterio` and `mgrs`).
+2. `tools/realmap/build.py` turns it into `src/data/real/amalsad.json` (1.8 MB): roads joined
+   into a graph and classed, roads drawn twice pruned and their ends rejoined, rail lines, water,
+   building footprints with estimated floors and roof types, towns and landmarks, and the land
+   cover, colour and height grids.
+3. The world pipeline (`src/world/`) projects it, fillets and smooths the roads, raises bridges
+   where they cross water, shapes the terrain, places buildings, trees, poles, signs and
+   landmarks, and cuts it into 1 km tiles. The dev server makes tiles on request; the build
+   writes them to `dist/tiles/`. The game streams them: colliders for tiles within 450 m of the
+   truck, meshes out to the haze (1.6 km, 1 km on phones).
 
-The data in `navsari.json` is © OpenStreetMap contributors, available under the Open Database
-License (ODbL), via Overture Maps. To rebuild it: `python3 tools/realmap/extract.py` then
-`python3 tools/realmap/build.py` (needs `pyarrow`, `shapely` and `numpy`).
-
-## The Amalsad–Bilimora map (1:1)
-
-A second map, at **true size**: the 15 km corridor from Amalsad down to Bilimora and the
-Ambika river, with every road and nearly every building from the map data where it really is.
-Pick it on the region map (Tab, or 🗺 on phones), or open the game with `?map=amalsad`.
-
-- **Buildings:** 33,673 real footprints (Overture Maps / OpenStreetMap) as 36,812 boxes. Plain
-  footprints become one rotated box; L-shapes and courtyards are split into up to four boxes. Over
-  99% are placed; the rest overlap a road centre line in the data and are dropped. The map data has
-  no heights here, so floors are estimated from how built-up the block is (2–5 floors in Bilimora's
-  core, 1–2 in the villages). Shops face the road on state highways and district roads.
-- **Roads:** 315 km, every street and lane. OpenStreetMap has no measured widths for them, so
-  widths follow Indian Roads Congress standards: state highway 9.5 m, district road 6.5 m,
-  village lane 4 m.
-- **Rebuild:** `python3 tools/realmap/extract.py` then `python3 tools/realmap/build.py amalsad`
-  writes `src/data/real/amalsad.json`.
+Credits: map data © OpenStreetMap contributors, available under the Open Database License
+(ODbL), and other Overture Maps sources; land cover © ESA WorldCover project 2021 (CC BY 4.0);
+contains modified Copernicus Sentinel data 2025; Copernicus DEM © DLR e.V. 2010–2014 and © Airbus
+Defence and Space GmbH 2014–2018, provided under COPERNICUS by the European Union and ESA.
 
 ## The yard job (M2)
 
@@ -147,8 +149,8 @@ with **K** and remembered in the browser.
 ```
 src/
   config.ts        version, sim rate
-  data/            tunable numbers (track, trucks, trailers and cargo, yard) and the source map
-                   of Navsari to Surat (navsari.ts)
+  data/            tunable numbers (track, trucks, trailers and cargo, yard), the map settings
+                   (map.ts) and the built map data (real/amalsad.json)
   sim/             deterministic simulation: fixed-step clock, seeded RNG, track maths,
                    Rapier world, truck body, drivetrain (engine, clutch, gearbox), driver assists,
                    trailer, fifth wheel, yard and bays, damage, the driving session and job,

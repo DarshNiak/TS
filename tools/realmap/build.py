@@ -1,24 +1,22 @@
-# Step 2 of the real map: turn the Overture extract (tools/realmap/cache, see extract.py) into
-# the compact source file the world pipeline reads (src/data/real/navsari.json).
+# Step 2 of the real map: turn the Overture extract and the rasters (tools/realmap/cache, see
+# extract.py) into the compact source file the world pipeline reads (src/data/real/amalsad.json).
 #
-# The game map is a 1:4 recreation, with real-width roads. So this step keeps what reads well at
-# that scale:
-#  - roads: motorway, trunk, primary, secondary and tertiary everywhere, and residential lanes
-#    in the town cores; links, tracks, service roads and unfinished roads are left out;
-#  - one carriageway of each divided highway, and no road that would run on top of a bigger
-#    one in the game (anything parallel and closer than their game widths, times four);
-#  - a junction wherever two kept roads cross without one, and loose ends joined to the
-#    nearest road;
-#  - the railway (one line per double track), the sea (outside the land polygons), rivers and
-#    lakes, woods and orchards, industrial and commercial land, and building density on a grid;
-#  - an empty site for the RTE depot near Navsari, beside a real road.
+# The map is Amalsad to Bilimora in South Gujarat at true size (1:1):
+#  - every road and lane the data has (tracks and private service roads aside), cut only where
+#    the data draws one road twice; SH 179 and SH 704 (tagged primary) are two-lane state
+#    highways, secondary and tertiary roads are district / town roads, the rest single-lane;
+#  - a junction wherever two roads cross without one, loose ends joined up;
+#  - the railway lines, rivers and ponds;
+#  - every building footprint as one to four fitted rectangles, with an estimated height and
+#    roof (the data has no heights here);
+#  - the towns from the data (Amalsad, Bilimora) and landmarks (stations, petrol pumps, temples,
+#    schools, hospitals) by kind only;
+#  - land cover (ESA WorldCover 10 m), the colour of the ground (Sentinel-2, January 2025) and the
+#    lie of the land (Copernicus DEM, smoothed);
+#  - an empty site for the RTE depot at Amalsad, beside a real road.
 #
-# A second map, `amalsad`, is the Amalsad - Bilimora corridor at 1:1: every road and lane the
-# data has (tracks and private service roads aside), cut only where the data draws one road twice,
-# and every building footprint as one to four fitted rectangles with an estimated height.
-#
-# Needs: pip install pyarrow shapely numpy. Usage: python3 tools/realmap/build.py [navsari|amalsad]
-import base64, collections, json, math, os, sys
+# Needs: pip install pyarrow shapely numpy. Usage: python3 tools/realmap/build.py
+import base64, collections, json, math, os, zlib
 import numpy as np
 import pyarrow.parquet as pq
 import shapely
@@ -27,42 +25,24 @@ from shapely.ops import linemerge, unary_union
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CACHE = os.path.join(HERE, 'cache')
+OUT = os.path.join(HERE, '..', '..', 'src', 'data', 'real', 'amalsad.json')
 
-MAPS = {
-    # the region map: Navsari, Surat and NH 48 at 1:4
-    'navsari': dict(
-        bounds=(72.62, 20.735, 73.075, 21.215), scale=1 / 4, q=1e5,
-        game_class={'motorway': 'nh', 'trunk': 'nh', 'primary': 'major', 'secondary': 'sh', 'tertiary': 'town'},
-        # town cores where residential lanes are kept: centre (lat, lon), real radius m
-        cores=[((20.946, 72.927), 2600), ((20.769, 72.961), 1300), ((20.814, 72.996), 900), ((20.931, 72.897), 800), ((20.758, 73.063), 800)],
-        depot_near=(20.935, 72.95), depot_max_buildings=25, snap=70, stub=120, island=900, footprints=False),
-    # the Amalsad - Bilimora corridor at 1:1. SH 179 and SH 704 are two-lane state highways (the
-    # data tags them primary); the district road from Amalsad and the town roads are 'town'; all
-    # village and residential roads are single-lane 'lane'.
-    'amalsad': dict(
-        bounds=(72.935, 20.745, 72.99, 20.88), scale=1, q=1e6,
-        game_class={'motorway': 'nh', 'trunk': 'nh', 'primary': 'sh', 'secondary': 'town', 'tertiary': 'town'},
-        cores=None, depot_near=(20.862, 72.968), depot_max_buildings=0, snap=6, stub=6, island=80, footprints=True),
-}
-MAP = sys.argv[1] if len(sys.argv) > 1 else 'navsari'
-CFG = MAPS[MAP]
-OUT = os.path.join(HERE, '..', '..', 'src', 'data', 'real', f'{MAP}.json')
-
-# playable bounds (lat/lon) and the game scale
-W, S, E, N = CFG['bounds']
-SCALE = CFG['scale']
+# playable bounds (lat/lon): Amalsad in the north, Bilimora and the Ambika in the south
+W, S, E, N = 72.935, 20.750, 72.995, 20.835
+SCALE = 1
 LAT0, LON0 = (S + N) / 2, (W + E) / 2
 KX = 111320 * math.cos(math.radians(LAT0))
 KY = 110574
-Q = CFG['q']  # output: lat/lon in 1/Q degree integers (1e5: about a metre; 1e6: 11 cm)
+Q = 1e6  # output: lat/lon in 1/Q degree integers (11 cm)
+DEPOT_NEAR = (20.8157, 72.9561)  # Amalsad (the locality point in the data)
+CFG = dict(snap=6, stub=6, island=300)
 
 RANK = {'motorway': 6, 'trunk': 5, 'primary': 4, 'secondary': 3, 'tertiary': 2, 'residential': 1, 'unclassified': 1, 'living_street': 1}
-GAME_CLASS = CFG['game_class']
+GAME_CLASS = {'motorway': 'nh', 'trunk': 'nh', 'primary': 'sh', 'secondary': 'town', 'tertiary': 'town'}
 # half the paved width in the game, m (must match PROFILES in src/world/profiles.ts). Indian Road
 # Congress widths: NH four lanes divided; SH two 3.5 m lanes and shoulders; district and town
 # roads about 6 m; village roads single-lane, 3.75 m, with edges.
 HALF = {'nh': 10, 'major': 6, 'sh': 4.75, 'town': 3.25, 'lane': 2.0}
-CORES = CFG['cores']
 
 
 def proj_coords(c):
@@ -112,16 +92,6 @@ def ref_of(row):
     return None
 
 
-def in_core(x, z):
-    if CORES is None:  # every lane everywhere
-        return True
-    for (lat, lon), r in CORES:
-        cx, cz = (lon - LON0) * KX, (LAT0 - lat) * KY
-        if (x - cx) ** 2 + (z - cz) ** 2 < r * r:
-            return True
-    return False
-
-
 # ------------------------------------------------------------------ roads: edges between connectors
 def load_edges():
     rows = pq.read_table(os.path.join(CACHE, 'roads.parquet')).to_pylist()
@@ -150,9 +120,6 @@ def load_edges():
                 continue
             piece = shapely.ops.substring(g, a0 * L, a1 * L)
             if piece.geom_type != 'LineString' or piece.length < 0.5:
-                continue
-            mid = piece.interpolate(0.5, normalized=True)
-            if gcls == 'lane' and not in_core(mid.x, mid.y):
                 continue
             edges.append(dict(a=c0, b=c1, g=piece, rank=RANK[cls], cls=gcls, ref=ref_of(row), name=(row['names'] or {}).get('primary'), oneway=oneway))
     return edges, rails
@@ -277,12 +244,9 @@ def samples(g, step):
 
 
 def room(ha, hb):
-    """game metres to keep between two parallel roads' paving: a row of buildings each side of
-    a town street, less between main roads (their frontage is set back on the far side)"""
-    if SCALE >= 1:  # 1:1: real roads are where they are; only a road drawn twice goes
-        return 0.5
-    small = (ha <= HALF['town']) + (hb <= HALF['town'])
-    return {0: 1.5, 1: 12.0, 2: 20.0}[small]
+    """metres to keep between two parallel roads' paving: real roads are where they are, only a
+    road drawn twice goes"""
+    return 0.5
 
 
 def prune_parallel(chains):
@@ -306,7 +270,7 @@ def prune_parallel(chains):
             gx, gz = int(x // cell), int(z // cell)
             for ix in range(gx - 3, gx + 4):
                 for iz in range(gz - 3, gz + 4):
-                    for (px, pz, pdx, pdz, ph, na, nb) in grid.get((ix, iz), ()):
+                    for (px, pz, pdx, pdz, ph, na, nb, ea, eb) in grid.get((ix, iz), ()):
                         T = (hc + ph + room(hc, ph)) / SCALE
                         if abs(dx * pdx + dz * pdz) < 0.75 or abs((x - px) * pdx + (z - pz) * pdz) > step:
                             continue  # not beside it: crossing, or the road carries on ahead
@@ -314,6 +278,10 @@ def prune_parallel(chains):
                             continue
                         # next to a road it joins at a shared junction: that is a continuation
                         if any(n in ends and (x - ends[n][0]) ** 2 + (z - ends[n][1]) ** 2 < T * T for n in (na, nb)):
+                            continue
+                        # or ends near the end of one (the two meet end to end, perhaps through a
+                        # short piece): the road carries on, it is not drawn twice
+                        if any(math.dist((x, z), e) < T + step and min(math.dist(e, o) for o in ends.values()) < 15 for e in (ea, eb)):
                             continue
                         hit[k] = True
                         break
@@ -352,8 +320,9 @@ def prune_parallel(chains):
         for pc in pieces:
             kept.append(pc)
             pp, pd = samples(pc['g'], step)
+            ea, eb = pc['g'].coords[0], pc['g'].coords[-1]
             for (x, z), (dx, dz) in zip(pp, pd):
-                grid[(int(x // cell), int(z // cell))].append((x, z, dx, dz, hc, pc['a'], pc['b']))
+                grid[(int(x // cell), int(z // cell))].append((x, z, dx, dz, hc, pc['a'], pc['b'], ea, eb))
     return kept
 
 
@@ -428,8 +397,10 @@ def add_crossings(chains):
     return split_at(chains, cuts), k
 
 
-def snap_loose_ends(chains, reach=70):
-    """join a dead end to the nearest other road close by (carriageway dropped, small gaps)"""
+def snap_loose_ends(chains, reach=70, cut_reach=30):
+    """join a dead end to the nearest other road close by (carriageway dropped, small gaps); an
+    end left where prune_parallel took out a stretch beside a kept road reaches further, back to
+    that road"""
     deg = degree(chains)
     tree = STRtree([c['g'] for c in chains])
     cuts, k = collections.defaultdict(list), 0
@@ -439,8 +410,9 @@ def snap_loose_ends(chains, reach=70):
             if deg[nid] != 1 or nid.startswith('edge:'):
                 continue
             p = Point(c['g'].coords[0] if end == 'a' else c['g'].coords[-1])
-            best, bd = None, reach
-            for j in tree.query(p.buffer(reach)):
+            r = cut_reach if nid.startswith('cut:') else reach
+            best, bd = None, r
+            for j in tree.query(p.buffer(r)):
                 if j == i:
                     continue
                 d = chains[j]['g'].distance(p)
@@ -581,8 +553,8 @@ YARD = dict(x0=-90, x1=90, z0=-58, z1=72)
 
 
 def find_depot(chains, water, sea, buildings_tree, buildings):
-    """an empty spot near Navsari for the yard, with a real road just south of its gate"""
-    cx, cz = (CFG['depot_near'][1] - LON0) * KX, (LAT0 - CFG['depot_near'][0]) * KY
+    """an empty spot near Amalsad for the yard (no building on it), with a real road just south of its gate"""
+    cx, cz = (DEPOT_NEAR[1] - LON0) * KX, (LAT0 - DEPOT_NEAR[0]) * KY
     tree = STRtree([c['g'] for c in chains])
     best = None
     m = 1 / SCALE
@@ -593,7 +565,7 @@ def find_depot(chains, water, sea, buildings_tree, buildings):
             hits = [chains[j] for j in tree.query(yard.buffer(60)) if chains[j]['g'].distance(yard) < HALF[chains[j]['cls']] * m + 30]
             if hits or yard.intersects(water) or yard.intersects(sea):
                 continue
-            if len(buildings_tree.query(yard.buffer(10 if SCALE >= 1 else 0))) > CFG['depot_max_buildings']:
+            if len(buildings_tree.query(yard.buffer(10))):
                 continue
             gate = Point(ox, oz + YARD['z1'] * m)
             # a road (tertiary or bigger) south of the gate, 40..200 game metres away
@@ -682,9 +654,11 @@ def fit_rects(p):
 
 def footprints(chains, depot):
     """every building in the bounds as fitted rectangles with an estimated height and kind.
-    The data has no heights here, so floors follow how built-up the place is: one or two in the
-    villages, two to four in the town centres; big low floor plans are sheds; small buildings on
-    the main roads in built-up places are shops (their long side to the road)."""
+    The data has no heights here, so floors follow how built-up the place is, as in the towns and
+    villages of South Gujarat: ground floor or one floor up in the villages, many with a sloping
+    clay-tile roof; one to three floors up in Bilimora's centre. Big low floor plans are sheds;
+    small buildings on the main roads in built-up places are shops (their long side to the road).
+    Styles: 0 flat-roofed house, 1 shop, 2 shed, 4 house with a tiled roof."""
     t = pq.read_table(os.path.join(CACHE, 'buildings.parquet'), columns=['geometry', 'num_floors', 'height', 'bbox'])
     bb = t.column('bbox').to_pylist()
     keep = [i for i, b in enumerate(bb) if b['xmin'] < E and b['xmax'] > W and b['ymin'] < N and b['ymax'] > S]
@@ -692,24 +666,12 @@ def footprints(chains, depot):
     nf = [t.column('num_floors')[i].as_py() for i in keep]
     hh = [t.column('height')[i].as_py() for i in keep]
     inside = shapely.within(shapely.centroid(geoms), BOX)
-    # built-up share around each building: footprint cover on a 50 m grid, smoothed
-    cell = 50
-    x0, z0, x1, z1 = BOX.bounds
-    nx, nz = int(math.ceil((x1 - x0) / cell)), int(math.ceil((z1 - z0) / cell))
-    cov = np.zeros((nz, nx))
-    cent = shapely.get_coordinates(shapely.centroid(geoms))
-    ix = np.clip(((cent[:, 0] - x0) // cell).astype(int), 0, nx - 1)
-    iz = np.clip(((cent[:, 1] - z0) // cell).astype(int), 0, nz - 1)
-    np.add.at(cov, (iz, ix), shapely.area(geoms))
-    sm = cov.copy()
-    for dz, dx in ((0, 1), (0, -1), (1, 0), (-1, 0)):
-        sm += np.roll(np.roll(cov, dz, 0), dx, 1)
-    built = np.clip(sm / (5 * cell * cell), 0, 1)
+    built, cell, x0, z0, ix, iz = built_share(geoms)
     main = [c for c in chains if c['cls'] in ('nh', 'major', 'sh', 'town')]
     mtree = STRtree([c['g'] for c in main])
     dx_, dz_ = (depot[1] - LON0) * KX, (LAT0 - depot[0]) * KY
     yard = box(dx_ + YARD['x0'] - 5, dz_ + YARD['z0'] - 5, dx_ + YARD['x1'] + 5, dz_ + YARD['z1'] + 5)
-    out, plat, plon, n_b, kinds = [], 0, 0, 0, collections.Counter()
+    out, plat, plon, n_b, kinds, fl = [], 0, 0, 0, collections.Counter(), collections.Counter()
     for k, g in enumerate(geoms):
         if not inside[k] or g.is_empty:
             continue
@@ -720,23 +682,26 @@ def footprints(chains, depot):
         area = g.area
         b = built[iz[k], ix[k]]
         h = (math.sin(k * 12.9898) * 43758.5453) % 1  # stable per building
+        h2 = (math.sin(k * 78.233) * 12345.6789) % 1
         if nf[k]:
             floors = float(nf[k])
         elif hh[k]:
             floors = max(1.0, round(hh[k] / 3.1))
         elif area > 600:
             floors = 2.0
-        elif b > 0.3:
-            floors = [2, 3, 3, 4, 4, 5][int(h * 6)]
-        elif b > 0.15:
+        elif b > 0.35:
+            floors = [1, 2, 2, 3, 3, 4][int(h * 6)]
+        elif b > 0.18:
             floors = [1, 2, 2, 3][int(h * 4)]
         else:
-            floors = [1, 1, 2][int(h * 3)]
-        if area < 25:
+            floors = [1, 1, 1, 2][int(h * 4)]
+        if area < 30:
             floors = 1.0
-        elif area < 50:
+        elif area < 60:
             floors = min(floors, 2.0)
         style = 2 if area > 600 and floors <= 2 else 0
+        if style == 0 and floors == 1 and area < 260 and h2 < (0.65 if b < 0.18 else 0.3 if b < 0.35 else 0.1):
+            style = 4
         rects = fit_rects(g)
         if style == 0 and b > 0.12 and area < 500:
             cpt = g.centroid
@@ -758,6 +723,7 @@ def footprints(chains, depot):
                         fixed.append((cx, cz, w, dd, rot))
                     rects = fixed
         kinds[style] += 1
+        fl[int(floors)] += 1
         n_b += 1
         for (cx, cz, w, dd, rot) in rects:
             lat, lon = unproj(cx, cz)
@@ -765,8 +731,104 @@ def footprints(chains, depot):
             rot = math.atan2(math.sin(rot), math.cos(rot))
             out += [a - plat, bq - plon, round(w * 10), round(dd * 10), round(rot * 1000), round(floors * 10), style]
             plat, plon = a, bq
-    print('footprints', n_b, 'buildings as', len(out) // 7, 'rectangles; kinds', dict(kinds))
+    print('footprints', n_b, 'buildings as', len(out) // 7, 'rectangles; kinds', dict(kinds), 'floors', dict(sorted(fl.items())))
     return out
+
+
+def built_share(geoms, cell=50):
+    """share of the ground built on around each building: footprint cover on a 50 m grid,
+    smoothed over the neighbouring cells"""
+    x0, z0, x1, z1 = BOX.bounds
+    nx, nz = int(math.ceil((x1 - x0) / cell)), int(math.ceil((z1 - z0) / cell))
+    cov = np.zeros((nz, nx))
+    cent = shapely.get_coordinates(shapely.centroid(geoms))
+    ix = np.clip(((cent[:, 0] - x0) // cell).astype(int), 0, nx - 1)
+    iz = np.clip(((cent[:, 1] - z0) // cell).astype(int), 0, nz - 1)
+    np.add.at(cov, (iz, ix), shapely.area(geoms))
+    sm = cov.copy()
+    for dz, dx in ((0, 1), (0, -1), (1, 0), (-1, 0)):
+        sm += np.roll(np.roll(cov, dz, 0), dx, 1)
+    return np.clip(sm / (5 * cell * cell), 0, 1), cell, x0, z0, ix, iz
+
+
+# ------------------------------------------------------------------ towns and landmarks
+GU = {'Amalsad': 'અમલસાડ', 'Bilimora': 'બીલીમોરા'}
+HI = {'Amalsad': 'अमलसाड', 'Bilimora': 'बिलिमोरा'}
+LANDMARK = {'train_station': 'station', 'gas_station': 'fuel', 'hindu_place_of_worship': 'temple', 'place_of_worship': 'temple',
+            'elementary_school': 'school', 'high_school': 'school', 'place_of_learning': 'school', 'college_university': 'college', 'hospital': 'hospital'}
+
+
+def towns_and_landmarks():
+    """the towns in the bounds (locality points in the data), each with the radius of its built-up
+    area; and landmarks by kind (no names: they are real businesses)"""
+    bt = pq.read_table(os.path.join(CACHE, 'buildings.parquet'), columns=['geometry'])
+    geoms = proj(shapely.from_wkb(np.array(bt.column('geometry').to_pylist(), dtype=object)))
+    built, cell, x0, z0, _, _ = built_share(geoms)
+    towns = []
+    for r in pq.read_table(os.path.join(CACHE, 'divisions.parquet')).to_pylist():
+        if r['subtype'] != 'locality':
+            continue
+        g = proj(shapely.from_wkb(r['geometry']).centroid)
+        if not BOX.contains(g):
+            continue
+        # the built-up area round the point: connected cells over 12 % built
+        i0, j0 = int((g.x - x0) // cell), int((g.y - z0) // cell)
+        seen, todo = set(), [(j0, i0)]
+        while todo:
+            j, i = todo.pop()
+            if (j, i) in seen or not (0 <= j < built.shape[0] and 0 <= i < built.shape[1]) or built[j, i] < 0.12:
+                continue
+            seen.add((j, i))
+            todo += [(j + 1, i), (j - 1, i), (j, i + 1), (j, i - 1)]
+        radius = round(math.sqrt(len(seen) * cell * cell / math.pi))
+        name = r['names']['primary']
+        lat, lon = unproj(g.x, g.y)
+        towns.append(dict(id=name.lower(), en=name, gu=GU.get(name, name), hi=HI.get(name, name), at=[round(lat, 6), round(lon, 6)],
+                          kind='town' if radius > 900 else 'village', radius=max(radius, 250)))
+    marks, seen = [], []
+    for r in pq.read_table(os.path.join(CACHE, 'pois.parquet')).to_pylist():
+        k = LANDMARK.get(r['basic_category'])
+        if not k or (r['confidence'] or 0) < 0.5:
+            continue
+        g = proj(shapely.from_wkb(r['geometry']))
+        if not BOX.contains(g) or any(kk == k and g.distance(p) < 120 for kk, p in seen):
+            continue
+        seen.append((k, g))
+        lat, lon = unproj(g.x, g.y)
+        marks.append(dict(k=k, at=[round(lat, 6), round(lon, 6)]))
+    print('towns', [(t['en'], t['radius']) for t in towns], 'landmarks', dict(collections.Counter(m['k'] for m in marks)))
+    return towns, marks
+
+
+# ------------------------------------------------------------------ land cover, ground colour, terrain
+def rasters_out():
+    """land cover and ground colour on a lat/lon grid over the bounds (zlib, base64), and the
+    land's height on a coarse grid: the surface model with trees and roofs averaged away"""
+    r = np.load(os.path.join(CACHE, 'rasters.npz'))
+    res, west, north = float(r['res']), float(r['west']), float(r['north'])
+    i0, i1 = round((W - west) / res), round((E - west) / res)
+    j0, j1 = round((north - N) / res), round((north - S) / res)
+    wc = r['wc'][j0:j1, i0:i1]
+    sat = r['sat'][j0:j1, i0:i1]
+    # the colour at 2 cells (about 19 m): enough for fields and orchards seen from the road
+    sat2 = sat[: sat.shape[0] // 2 * 2, : sat.shape[1] // 2 * 2].reshape(sat.shape[0] // 2, 2, sat.shape[1] // 2, 2, 3).mean(axis=(1, 3)).astype(np.uint8)
+    # heights: 12-cell blocks (about 110 m), the lowest fifth of each (ground between the trees),
+    # then smoothed
+    dem = r['dem'][j0:j1, i0:i1]
+    B = 12
+    hb = dem[: dem.shape[0] // B * B, : dem.shape[1] // B * B].reshape(dem.shape[0] // B, B, dem.shape[1] // B, B)
+    low = np.percentile(hb.transpose(0, 2, 1, 3).reshape(hb.shape[0], hb.shape[2], -1), 20, axis=2)
+    for _ in range(3):
+        p = np.pad(low, 1, mode='edge')
+        low = (p[1:-1, 1:-1] * 4 + p[:-2, 1:-1] + p[2:, 1:-1] + p[1:-1, :-2] + p[1:-1, 2:]) / 8
+    enc = lambda a: base64.b64encode(zlib.compress(np.ascontiguousarray(a).tobytes(), 9)).decode()
+    print('land cover', wc.shape, {int(k): round(float(v) / wc.size, 3) for k, v in zip(*np.unique(wc, return_counts=True)) if v / wc.size > 0.001},
+          'ground height', round(float(low.min()), 1), '..', round(float(low.max()), 1), 'm')
+    return dict(
+        cover=dict(west=W, north=N, res=res, nx=wc.shape[1], nz=wc.shape[0], wc=enc(wc)),
+        colour=dict(west=W, north=N, res=res * 2, nx=sat2.shape[1], nz=sat2.shape[0], rgb=enc(sat2)),
+        height=dict(west=W, north=N, res=res * B, nx=low.shape[1], nz=low.shape[0], dm=enc(np.round(low * 10).astype(np.int16))),
+    )
 
 
 # ------------------------------------------------------------------ main
@@ -833,8 +895,10 @@ def main():
         landuse={k: enc_polys(v, 10) for k, v in lu.items()},
         buildings=density_grid(),
     )
-    if CFG['footprints']:
-        out['footprints'] = footprints(chains, depot)
+    out['footprints'] = footprints(chains, depot)
+    towns, marks = towns_and_landmarks()
+    out['towns'], out['landmarks'] = towns, marks
+    out.update(rasters_out())
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with open(OUT, 'w') as f:
         json.dump(out, f, separators=(',', ':'))

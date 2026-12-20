@@ -126,8 +126,8 @@ async function yard(browser) {
   return fail;
 }
 
-// Navsari map: tiles stream in, the region map opens, and the autopilot drives out of the depot
-// towards Surat at the 80 km/h limiter with no tile missing under the truck.
+// Amalsad – Bilimora map: tiles stream in, the region map opens, and the autopilot drives out of
+// the depot down the state highway towards Bilimora with no tile missing under the truck.
 async function world(browser) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
   const errors = [];
@@ -142,8 +142,8 @@ async function world(browser) {
   if (!(await page.locator('#map').isVisible())) fail.push('world: map did not open');
   await page.screenshot({ path: path.join(out, 'world-map.png') });
   await page.keyboard.press('Tab');
-  const ok = await page.evaluate(() => window.__autopilot('surat'));
-  if (!ok) fail.push('world: no route to Surat');
+  const ok = await page.evaluate(() => window.__autopilot('bilimora'));
+  if (!ok) fail.push('world: no route to Bilimora');
   const t0 = Date.now();
   let top = 0, w = null, t = null, shot = 0, start = await page.evaluate(() => ({ ...window.__rte.truck })), dist = 0;
   while (Date.now() - t0 < 150000) {

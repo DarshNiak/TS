@@ -10,20 +10,20 @@ import { makeIndex, makeTile } from '../src/world/tiles';
 beforeAll(() => initPhysics());
 const DT = 1 / 60;
 
-describe('Navsari world', () => {
-  it('drives from the Navsari depot through town and up NH 48 to Palsana on streamed tiles', () => {
+describe('Amalsad – Bilimora world', () => {
+  it('drives from the Amalsad depot down the state highway to Bilimora on streamed tiles', () => {
     const index = makeIndex();
     const s = new Session(SARATHI, DT, 0, true);
     const stream = new WorldStream(index, { tile: makeTile }, s.world);
     edgeWalls(s.world, index);
     const graph = new RoadGraph(index);
     const t0 = s.truck.pose();
-    // out of the yard: round to the gate, then the depot lane to the Gandevi road, north through Navsari
+    // out of the yard: round to the gate, then the depot lane to the road, south over the Kaveri
     const lead = [{ x: t0.x, z: t0.z }, { x: t0.x + 20, z: t0.z }, { x: -8, z: 30 }, { x: -2, z: 60 }];
-    const route = graph.route('depot', 'palsana', lead)!;
+    const route = graph.route('depot', 'bilimora', lead)!;
     expect(route.legs[0].road).toBe('depot-lane');
     const cls = new Map(index.roads.map((r) => [r.id, r.cls]));
-    expect(route.legs.some((l) => cls.get(l.road) === 'nh')).toBe(true);
+    expect(route.legs.some((l) => cls.get(l.road) === 'sh')).toBe(true);
     const ap = new Autopilot(route.pts);
     s.step({ steer: 0, steerAnalog: true, accel: 0, brake: 0, clutch: 0 }, [{ k: 'parking' }]);
     let top = 0, fastFor = 0, minY = Infinity, ticks = 0, maxPitchRate = 0;
@@ -42,7 +42,7 @@ describe('Navsari world', () => {
       minY = Math.min(minY, p.y);
     }
     const end = s.truck.pose();
-    const goal = index.nodes.find((n) => n.id === index.alias.palsana)!;
+    const goal = index.nodes.find((n) => n.id === index.alias.bilimora)!;
     expect(ap.done).toBe(true);
     expect(Math.hypot(end.x - goal.x, end.z - goal.z)).toBeLessThan(25);
     expect(top).toBeGreaterThan(78);
