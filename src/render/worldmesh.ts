@@ -1,11 +1,12 @@
 // Draws the streamed map tiles: terrain coloured by ground type, roads with paint, bridges,
-// buildings with window facades and rooftop water tanks, trees (neem-like broadleaf, coconut
+// buildings with detailed facades, sunshades, parapets, stair rooms and rooftop water tanks, trees (neem-like broadleaf, coconut
 // palms, chikoo/mango orchards), signs, the toll plaza, Hazira's containers and cranes, the
 // Dandi memorial, and one sea that fills the coast and the river channels.
 import * as THREE from 'three/webgpu';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { WORLD } from '../data/navsari';
 import { hash1, noise2 } from '../world/geo';
+import { Rng } from '../sim/rng';
 import { roadVisual, type Mesh } from '../world/roadmesh';
 import type { TileView } from '../world/stream';
 import { tileHeights, unb64 } from '../world/codec';
@@ -26,7 +27,10 @@ const GROUND_COLOURS: [number, number, number][] = [
   [0.36, 0.54, 0.25], // park lawn
 ];
 
-const BUILDING_COLOURS = [0xf1e9d8, 0xe8d3b0, 0xd9e3e8, 0xf2d7c4, 0xc9d8b8, 0xe9c9a0, 0xf4f1ea, 0xd8c0d8, 0xb8d0e0, 0xe0b8a0].map((c) => new THREE.Color(c));
+// Gujarat town paint: off-white, cream, pale yellow, salmon, sky blue, mint, pink, ochre, and
+// bare cement grey
+const BUILDING_COLOURS = [0xece4d2, 0xe6d3a8, 0xead48e, 0xdfa98e, 0xa9c8d6, 0xbcd4b0, 0xe2b9c0, 0xd6a874, 0xb8b3a9, 0xf0ece4].map((c) => new THREE.Color(c));
+const ROOF_GREY = new THREE.Color(0x9c9a94);
 const WHITE = new THREE.Color(1, 1, 1);
 
 /** Which of the 16 shopfronts a bay shows: an integer hash, so neighbours rarely repeat. */
@@ -51,16 +55,123 @@ function geometry(m: Mesh, normals = true): THREE.BufferGeometry {
   return g;
 }
 
-/** A canvas facade: one storey (3.1 m) by one bay (4 m), with a window. */
+/**
+ * Facade atlas: 4 bays (4 m each) by 4 storeys (3.1 m each), 128 px a cell, painted near-white
+ * so each building's paint colour tints it. Row 0 (the bottom) is ground floors: doors, gates
+ * and a plinth; rows 1-3 are upper floors: grilled windows, balconies, AC units, drain pipes.
+ * Rain streaks under the sills and grime towards the bottom keep it from looking like card.
+ */
 function facadeTexture(): THREE.CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 64; c.height = 64;
+  const S = 128, c = document.createElement('canvas');
+  c.width = c.height = S * 4;
   const g = c.getContext('2d')!;
-  g.fillStyle = '#ffffff'; g.fillRect(0, 0, 64, 64);
-  g.fillStyle = '#d8d4cc'; g.fillRect(0, 56, 64, 8); // floor band
-  g.fillStyle = '#3a4048'; g.fillRect(14, 14, 36, 30); // window
-  g.fillStyle = '#6d7a86'; g.fillRect(16, 16, 15, 26); g.fillRect(33, 16, 15, 26);
-  g.fillStyle = '#c7c2b8'; g.fillRect(10, 44, 44, 4); // sill / chajja
+  const rng = new Rng(77);
+  // plaster: off-white with blotches and fine speckle
+  g.fillStyle = '#f3f1ec'; g.fillRect(0, 0, S * 4, S * 4);
+  for (let i = 0; i < 2600; i++) {
+    const v = 225 + Math.floor(rng.next() * 25);
+    g.fillStyle = `rgba(${v},${v - 2},${v - 6},0.5)`;
+    g.fillRect(rng.next() * S * 4, rng.next() * S * 4, 1 + rng.next() * 3, 1 + rng.next() * 3);
+  }
+  for (let i = 0; i < 60; i++) {
+    const x = rng.next() * S * 4, y = rng.next() * S * 4, r = 10 + rng.next() * 30;
+    const gr = g.createRadialGradient(x, y, 0, x, y, r);
+    gr.addColorStop(0, 'rgba(120,110,95,0.07)'); gr.addColorStop(1, 'rgba(120,110,95,0)');
+    g.fillStyle = gr; g.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  const streaks = (x: number, y: number, w: number, len: number, a = 0.12) => {
+    for (let i = 0; i < w; i += 2 + Math.floor(rng.next() * 3)) {
+      const l = len * (0.4 + rng.next() * 0.6);
+      const gr = g.createLinearGradient(0, y, 0, y + l);
+      gr.addColorStop(0, `rgba(70,62,52,${a})`); gr.addColorStop(1, 'rgba(70,62,52,0)');
+      g.fillStyle = gr; g.fillRect(x + i, y, 1.5, l);
+    }
+  };
+  const glass = (x: number, y: number, w: number, h: number) => {
+    const gr = g.createLinearGradient(x, y, x + w, y + h);
+    gr.addColorStop(0, '#8d9ca8'); gr.addColorStop(0.45, '#4d5a66'); gr.addColorStop(1, '#2f3842');
+    g.fillStyle = gr; g.fillRect(x, y, w, h);
+  };
+  const win = (x: number, y: number, w: number, h: number, kind: number) => {
+    // recess shadow, frame, two sliding panes, sill
+    g.fillStyle = 'rgba(40,36,30,0.35)'; g.fillRect(x - 3, y - 3, w + 6, h + 6);
+    g.fillStyle = '#3b3d40'; g.fillRect(x - 1, y - 1, w + 2, h + 2);
+    glass(x + 2, y + 2, w / 2 - 3, h - 4); glass(x + w / 2 + 1, y + 2, w / 2 - 3, h - 4);
+    if (kind === 1) { g.fillStyle = 'rgba(190,150,110,0.85)'; g.fillRect(x + 2, y + 2, w / 2 - 3, h - 4); } // curtain
+    if (kind === 2) { g.fillStyle = 'rgba(150,170,140,0.8)'; g.fillRect(x + w / 2 + 1, y + 2, w / 2 - 3, h - 4); }
+    // steel grille
+    g.fillStyle = '#26282b';
+    for (let i = x + 4; i < x + w - 2; i += 7) g.fillRect(i, y, 2, h);
+    g.fillRect(x, y + h * 0.5, w, 2);
+    g.fillStyle = '#d4cfc6'; g.fillRect(x - 5, y + h + 1, w + 10, 5); // sill
+    streaks(x - 3, y + h + 6, w + 6, 34);
+  };
+  const ac = (x: number, y: number) => {
+    g.fillStyle = '#d9d9d6'; g.fillRect(x, y, 30, 20);
+    g.fillStyle = '#9a9b98'; g.beginPath(); g.arc(x + 12, y + 10, 7, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#6f706d'; g.fillRect(x + 23, y + 3, 4, 14);
+    streaks(x + 10, y + 20, 6, 26, 0.18);
+  };
+  const pipe = (x: number, top: number) => { g.fillStyle = '#8b8e90'; g.fillRect(x, top, 4, S); g.fillStyle = 'rgba(0,0,0,0.15)'; g.fillRect(x + 4, top, 2, S); };
+  for (let row = 0; row < 4; row++) for (let col = 0; col < 4; col++) {
+    const x = col * S, y = (3 - row) * S; // canvas rows run top-down; v = 0 is the bottom row
+    const kind = (row * 5 + col * 3) % 7;
+    // slab line at the floor and a faint band under the chajja
+    g.fillStyle = '#cfcac0'; g.fillRect(x, y + S - 7, S, 7);
+    g.fillStyle = 'rgba(0,0,0,0.12)'; g.fillRect(x, y + S - 8, S, 1);
+    g.fillStyle = 'rgba(60,50,40,0.10)'; g.fillRect(x, y + 8, S, 14);
+    if (row === 0) {
+      // ground floor: a door (wooden or a steel gate) and a window, plinth at the bottom
+      const dx = x + (col % 2 ? 76 : 16);
+      g.fillStyle = 'rgba(40,36,30,0.35)'; g.fillRect(dx - 3, y + 30, 40, 92);
+      if (col === 2) { g.fillStyle = '#2f3236'; g.fillRect(dx, y + 33, 34, 88); g.fillStyle = '#5c6065'; for (let i = 0; i < 34; i += 5) g.fillRect(dx + i, y + 33, 2, 88); }
+      else { g.fillStyle = ['#6a4630', '#7a3a2a', '#3f5a6a', '#5a4632'][col]; g.fillRect(dx, y + 33, 34, 88); g.fillStyle = 'rgba(255,255,255,0.12)'; g.fillRect(dx + 4, y + 38, 11, 36); g.fillRect(dx + 19, y + 38, 11, 36); g.fillRect(dx + 4, y + 80, 11, 34); g.fillRect(dx + 19, y + 80, 11, 34); }
+      win(x + (col % 2 ? 14 : 66), y + 40, 46, 42, kind % 3);
+      g.fillStyle = '#8e877c'; g.fillRect(x, y + S - 16, S, 16); // plinth
+      g.fillStyle = 'rgba(60,50,40,0.25)'; g.fillRect(x, y + S - 26, S, 10);
+    } else if (kind === 3) {
+      // balcony: a door behind a parapet railing
+      g.fillStyle = 'rgba(40,36,30,0.4)'; g.fillRect(x + 22, y + 26, 84, 92);
+      g.fillStyle = '#5f4a36'; g.fillRect(x + 26, y + 30, 32, 88); glass(x + 62, y + 30, 40, 60);
+      g.fillStyle = '#26282b'; g.fillRect(x + 8, y + 82, 112, 4); for (let i = x + 10; i < x + 120; i += 8) g.fillRect(i, y + 82, 2, 38);
+      g.fillStyle = 'rgba(200,60,60,0.8)'; g.fillRect(x + 30, y + 76, 26, 10); // washing on the rail
+      g.fillStyle = 'rgba(60,90,170,0.8)'; g.fillRect(x + 64, y + 78, 20, 8);
+    } else if (kind === 5) {
+      // bathroom: a small ventilator and a drain pipe
+      win(x + 30, y + 36, 26, 20, 0);
+      pipe(x + 100, y);
+      win(x + 70, y + 42, 22, 18, 0);
+    } else {
+      win(x + 24, y + 34, 80, 52, kind % 3);
+      if (kind === 0 || kind === 4) ac(x + 88, y + 94);
+      if (kind === 6) pipe(x + 6, y);
+    }
+    // grime gathers low on each storey
+    const gr = g.createLinearGradient(0, y + S * 0.6, 0, y + S);
+    gr.addColorStop(0, 'rgba(90,80,65,0)'); gr.addColorStop(1, 'rgba(90,80,65,0.10)');
+    g.fillStyle = gr; g.fillRect(x, y, S, S);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 8;
+  return t;
+}
+
+/** Roof and parapet concrete: grey with damp stains and patching. */
+function concreteTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const g = c.getContext('2d')!;
+  const rng = new Rng(91);
+  g.fillStyle = '#d8d6d0'; g.fillRect(0, 0, 128, 128);
+  for (let i = 0; i < 1500; i++) { const v = 190 + Math.floor(rng.next() * 50); g.fillStyle = `rgb(${v},${v},${v - 4})`; g.fillRect(rng.next() * 128, rng.next() * 128, 1 + rng.next() * 2, 1 + rng.next() * 2); }
+  for (let i = 0; i < 14; i++) {
+    const x = rng.next() * 128, y = rng.next() * 128, r = 8 + rng.next() * 22;
+    const gr = g.createRadialGradient(x, y, 0, x, y, r);
+    gr.addColorStop(0, 'rgba(70,72,66,0.22)'); gr.addColorStop(1, 'rgba(70,72,66,0)');
+    g.fillStyle = gr; g.fillRect(x - r, y - r, r * 2, r * 2);
+  }
   const t = new THREE.CanvasTexture(c);
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.colorSpace = THREE.SRGBColorSpace;
@@ -210,7 +321,11 @@ export class WorldView implements TileView {
   private poleGeo = new THREE.CylinderGeometry(0.09, 0.14, 8.6, 6).translate(0, 4.3, 0);
   private armGeo = new THREE.BoxGeometry(0.12, 0.12, 1.9);
   /** share of trees drawn (low graphics preset draws fewer) */
+  /** sunshades and shop awnings on the street-front buildings (off on the low preset) */
+  private detail: boolean;
+
   constructor(private scene: THREE.Scene, private treeShare = 1, private terrainStride = 1) {
+    this.detail = treeShare >= 1;
     const asphalt = noiseTexture([66, 66, 70], 0.22, 31);
     const grain = noiseTexture([255, 255, 255], 0.16, 47);
     grain.repeat.set(1, 1);
@@ -224,7 +339,7 @@ export class WorldView implements TileView {
       yellow: flatPaint(0xf2c230),
       concrete: new THREE.MeshStandardMaterial({ color: 0xa9a59c, roughness: 0.9, side: THREE.DoubleSide }),
       facade: new THREE.MeshStandardMaterial({ vertexColors: true, map: facadeTexture(), roughness: 0.9 }),
-      roof: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 }),
+      roof: new THREE.MeshStandardMaterial({ vertexColors: true, map: concreteTexture(), roughness: 0.95 }),
       tank: new THREE.MeshStandardMaterial({ color: 0x1d1f22, roughness: 0.6 }),
       trunk: new THREE.MeshStandardMaterial({ color: 0x5a4434, roughness: 1 }),
       leaves: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, flatShading: true }),
@@ -348,53 +463,147 @@ export class WorldView implements TileView {
   }
 
   private buildings(t: TileData, root: THREE.Group): void {
+    const nFront = t.buildings.length;
     const b = t.fill?.length ? [...t.buildings, ...t.fill] : t.buildings;
     if (!b.length) return;
     const pos: number[] = [], uv: number[] = [], col: number[] = [], idxF: number[] = [], idxR: number[] = [], idxS: number[] = [], idxM: number[] = [];
     const tanks: THREE.Matrix4[] = [];
-    const quad = (pts: number[][], uvs: number[][], c: THREE.Color, into: number[], shade = 1) => {
+    type V3 = number[];
+    /** A quad; shades per corner (or one for all) darken the colour for baked occlusion. */
+    const quad = (pts: V3[], uvs: number[][], c: THREE.Color, into: number[], shade: number | number[] = 1) => {
       const base = pos.length / 3;
-      for (let i = 0; i < 4; i++) { pos.push(...pts[i]); uv.push(...uvs[i]); col.push(c.r * shade, c.g * shade, c.b * shade); }
+      for (let i = 0; i < 4; i++) {
+        const s = typeof shade === 'number' ? shade : shade[i];
+        pos.push(...pts[i]); uv.push(...uvs[i]); col.push(c.r * s, c.g * s, c.b * s);
+      }
       into.push(base, base + 1, base + 2, base, base + 2, base + 3);
     };
+    /** A quad that faces `n`: the corners are reordered if they wind the other way. */
+    const face = (pts: V3[], n: V3, uvs: number[][], c: THREE.Color, into: number[], shade: number | number[] = 1) => {
+      const [a, b1, c2] = pts;
+      const e1 = [c2[0] - b1[0], c2[1] - b1[1], c2[2] - b1[2]], e2 = [a[0] - b1[0], a[1] - b1[1], a[2] - b1[2]];
+      const cx = e1[1] * e2[2] - e1[2] * e2[1], cy = e1[2] * e2[0] - e1[0] * e2[2], cz = e1[0] * e2[1] - e1[1] * e2[0];
+      if (cx * n[0] + cy * n[1] + cz * n[2] < 0) {
+        quad([pts[1], pts[0], pts[3], pts[2]], [uvs[1], uvs[0], uvs[3], uvs[2]], c, into, typeof shade === 'number' ? shade : [shade[1], shade[0], shade[3], shade[2]]);
+      } else quad(pts, uvs, c, into, shade);
+    };
+    const UP = [0, 1, 0], DOWN = [0, -1, 0];
+    const tmp = new THREE.Color(), dark = new THREE.Color(), roofC = new THREE.Color();
     for (let k = 0; k < b.length; k += 8) {
       const [x, z, y0, w, d, hh, rot, ci] = b.slice(k, k + 8);
+      const front = k < nFront, id = k / 8;
       const style = ci >> 4;
-      const c = style === 2 ? SHED_COLOURS[(ci & 15) % SHED_COLOURS.length] : style === 3 ? TOWER_COLOURS[(ci & 15) % TOWER_COLOURS.length] : BUILDING_COLOURS[(ci & 15) % BUILDING_COLOURS.length];
+      const paint = style === 2 ? SHED_COLOURS[(ci & 15) % SHED_COLOURS.length] : style === 3 ? TOWER_COLOURS[(ci & 15) % TOWER_COLOURS.length] : BUILDING_COLOURS[(ci & 15) % BUILDING_COLOURS.length];
+      // weathering: some buildings are freshly painted, most are not
+      const c = tmp.copy(paint).multiplyScalar(0.8 + 0.2 * hash1(id, 21));
+      dark.copy(c).multiplyScalar(0.86);
+      roofC.copy(ROOF_GREY).lerp(c, 0.25).multiplyScalar(0.85 + 0.15 * hash1(id, 22));
       const cs = Math.cos(rot), sn = Math.sin(rot);
       // corners: local (u along +x, v along +z) → world (x + u cos + v sin, z − u sin + v cos)
       const P = (u: number, v: number, y: number) => [x + u * cs + v * sn, y, z - u * sn + v * cs];
+      const N = (nu: number, nv: number) => [nu * cs + nv * sn, 0, -nu * sn + nv * cs];
       const hw = w / 2, hd = d / 2, y1 = y0 + hh, base = y0 - 0.5;
       const sides: [number, number, number, number, number][] = [
         [-hw, hd, hw, hd, w], [hw, hd, hw, -hd, d], [hw, -hd, -hw, -hd, w], [-hw, -hd, -hw, hd, d],
       ];
-      const floors = Math.max(1, Math.round((hh - 0.7) / 3.1));
+      const outward = (u0: number, v0: number, u1: number, v1: number) => {
+        let nu = v1 - v0, nv = -(u1 - u0);
+        const L = Math.hypot(nu, nv) || 1; nu /= L; nv /= L;
+        if (nu * (u0 + u1) + nv * (v0 + v1) < 0) { nu = -nu; nv = -nv; }
+        return [nu, nv];
+      };
+      if (style === 2) {
+        // sheds: corrugated sheet walls and roof
+        for (const [u0, v0, u1, v1, len] of sides) quad([P(u0, v0, base), P(u1, v1, base), P(u1, v1, y1), P(u0, v0, y1)], [[0, 0], [len / 2, 0], [len / 2, hh / 2], [0, hh / 2]], c, idxM, [0.7, 0.7, 1, 1]);
+        face([P(-hw, hd, y1), P(hw, hd, y1), P(hw, -hd, y1), P(-hw, -hd, y1)], UP, [[0, 0], [w / 2, 0], [w / 2, d / 2], [0, d / 2]], roofC, idxM);
+        continue;
+      }
+      const g1 = Math.min(y1, y0 + 3.1); // top of the ground floor
+      const upper = y1 - g1, su = upper / 3.1;
+      const chunks = Math.max(1, Math.ceil(su / 3 - 1e-6));
+      // a shop's long sides are shopfronts with a deep awning over them
+      const shopSide = (si: number) => style === 1 && si % 2 === 0;
       sides.forEach(([u0, v0, u1, v1, len], si) => {
         const bays = Math.max(1, Math.round(len / 4));
-        if (style === 2) {
-          // sheds: corrugated sheet walls
-          quad([P(u0, v0, base), P(u1, v1, base), P(u1, v1, y1), P(u0, v0, y1)], [[0, 0], [len / 2, 0], [len / 2, hh / 2], [0, hh / 2]], c, idxM);
-          return;
-        }
-        if (style === 1 && si % 2 === 0) {
-          // shops: a row of shopfronts with signboards on the ground floor, flats above
+        const off = shopCell(id, si + 4, 1) % 4;
+        const U0 = off / 4, U1 = (off + bays) / 4;
+        const [nu, nv] = outward(u0, v0, u1, v1), n = N(nu, nv);
+        let gTop = g1;
+        if (shopSide(si)) {
           const top = y0 + 3.4;
+          gTop = Math.min(y1, top);
           for (let bi = 0; bi < bays; bi++) {
             const t0 = bi / bays, t1 = (bi + 1) / bays;
             const ua = u0 + (u1 - u0) * t0, ub = u0 + (u1 - u0) * t1, va = v0 + (v1 - v0) * t0, vb = v0 + (v1 - v0) * t1;
-            const cell = shopCell(k / 8, si, bi);
+            const cell = shopCell(id, si, bi);
             const cu = (cell % 4) / 4, cv = Math.floor(cell / 4) / 4;
-            quad([P(ua, va, base), P(ub, vb, base), P(ub, vb, top), P(ua, va, top)], [[cu, cv], [cu + 0.25, cv], [cu + 0.25, cv + 0.25], [cu, cv + 0.25]], WHITE, idxS);
+            quad([P(ua, va, base), P(ub, vb, base), P(ub, vb, gTop), P(ua, va, gTop)], [[cu, cv], [cu + 0.25, cv], [cu + 0.25, cv + 0.25], [cu, cv + 0.25]], WHITE, idxS, [0.8, 0.8, 1, 1]);
           }
-          if (y1 > top + 0.5) quad([P(u0, v0, top), P(u1, v1, top), P(u1, v1, y1), P(u0, v0, y1)], [[0, 0], [bays, 0], [bays, Math.max(1, floors - 1)], [0, Math.max(1, floors - 1)]], c, idxF);
-          return;
+          if (front && this.detail) {
+            // concrete awning slab over the shops
+            const dp = 1.0, th = 0.16, e = 0.2;
+            const tu = (u1 - u0) / len, tv = (v1 - v0) / len;
+            const A0 = [u0 - tu * e, v0 - tv * e], A1 = [u1 + tu * e, v1 + tv * e];
+            const B0 = [A0[0] + nu * dp, A0[1] + nv * dp], B1 = [A1[0] + nu * dp, A1[1] + nv * dp];
+            const yt = gTop, yb = gTop - th;
+            face([P(A0[0], A0[1], yt), P(A1[0], A1[1], yt), P(B1[0], B1[1], yt), P(B0[0], B0[1], yt)], UP, [[0, 0], [len / 3, 0], [len / 3, 0.3], [0, 0.3]], roofC, idxR);
+            face([P(A0[0], A0[1], yb), P(A1[0], A1[1], yb), P(B1[0], B1[1], yb), P(B0[0], B0[1], yb)], DOWN, [[0, 0], [len / 3, 0], [len / 3, 0.3], [0, 0.3]], dark, idxR, 0.55);
+            face([P(B0[0], B0[1], yb), P(B1[0], B1[1], yb), P(B1[0], B1[1], yt), P(B0[0], B0[1], yt)], n, [[0, 0], [len / 3, 0], [len / 3, 0.05], [0, 0.05]], c, idxR);
+          }
+        } else {
+          quad([P(u0, v0, base), P(u1, v1, base), P(u1, v1, g1), P(u0, v0, g1)], [[U0, 0], [U1, 0], [U1, 0.25], [U0, 0.25]], c, idxF, [0.62, 0.62, 0.95, 0.95]);
         }
-        quad([P(u0, v0, base), P(u1, v1, base), P(u1, v1, y1), P(u0, v0, y1)], [[0, 0], [bays, 0], [bays, floors], [0, floors]], c, idxF);
+        // upper floors in chunks of up to three storeys, so the texture never wraps back to doors
+        if (y1 > gTop + 0.05) {
+          const span = y1 - gTop, sChunk = (span / 3.1) / chunks;
+          for (let q = 0; q < chunks; q++) {
+            const ya = gTop + (span * q) / chunks, yb = gTop + (span * (q + 1)) / chunks;
+            quad([P(u0, v0, ya), P(u1, v1, ya), P(u1, v1, yb), P(u0, v0, yb)], [[U0, 0.25], [U1, 0.25], [U1, 0.25 + 0.25 * sChunk], [U0, 0.25 + 0.25 * sChunk]], c, idxF, q === 0 ? [0.95, 0.95, 1, 1] : 1);
+          }
+        }
+        // sunshade slabs (chajjas) over each storey's windows: they cast real shadows
+        if (front && this.detail && hh < 40) {
+          const dp = 0.55, th = 0.1, e = 0.15;
+          const tu = (u1 - u0) / len, tv = (v1 - v0) / len;
+          const A0 = [u0 - tu * e, v0 - tv * e], A1 = [u1 + tu * e, v1 + tv * e];
+          const B0 = [A0[0] + nu * dp, A0[1] + nv * dp], B1 = [A1[0] + nu * dp, A1[1] + nv * dp];
+          const first = shopSide(si) ? 1 : 0;
+          for (let f = first; ; f++) {
+            const yt = y0 + f * 3.1 + 2.75;
+            if (yt > y1 - 0.4) break;
+            const yb = yt - th;
+            face([P(A0[0], A0[1], yt), P(A1[0], A1[1], yt), P(B1[0], B1[1], yt), P(B0[0], B0[1], yt)], UP, [[0, 0], [len / 3, 0], [len / 3, 0.2], [0, 0.2]], roofC, idxR);
+            face([P(A0[0], A0[1], yb), P(A1[0], A1[1], yb), P(B1[0], B1[1], yb), P(B0[0], B0[1], yb)], DOWN, [[0, 0], [len / 3, 0], [len / 3, 0.2], [0, 0.2]], dark, idxR, 0.6);
+            face([P(B0[0], B0[1], yb), P(B1[0], B1[1], yb), P(B1[0], B1[1], yt), P(B0[0], B0[1], yt)], n, [[0, 0], [len / 3, 0], [len / 3, 0.03], [0, 0.03]], c, idxR);
+          }
+        }
       });
-      quad([P(-hw, hd, y1), P(hw, hd, y1), P(hw, -hd, y1), P(-hw, -hd, y1)], [[0, 0], [1, 0], [1, 1], [0, 1]], c, idxR, 0.72);
-      if (style !== 2 && hash1(k + 11) < 0.65) {
-        const m = new THREE.Matrix4().makeTranslation(...(P(hw * 0.5, -hd * 0.4, y1) as [number, number, number]));
-        tanks.push(m);
+      // roof slab, then a parapet wall round it
+      face([P(-hw, hd, y1), P(hw, hd, y1), P(hw, -hd, y1), P(-hw, -hd, y1)], UP, [[0, 0], [w / 5, 0], [w / 5, d / 5], [0, d / 5]], roofC, idxR);
+      const ph = style === 3 ? 1.2 : 0.95, pt = 0.18, yp = y1 + ph;
+      const inset = (u: number, v: number) => [u - Math.sign(u) * pt, v - Math.sign(v) * pt];
+      for (const [u0, v0, u1, v1, len] of sides) {
+        const [nu, nv] = outward(u0, v0, u1, v1), n = N(nu, nv), nIn = N(-nu, -nv);
+        const [iu0, iv0] = inset(u0, v0), [iu1, iv1] = inset(u1, v1);
+        face([P(u0, v0, y1), P(u1, v1, y1), P(u1, v1, yp), P(u0, v0, yp)], n, [[0, 0], [len / 4, 0], [len / 4, ph / 4], [0, ph / 4]], c, idxR, 0.97);
+        face([P(iu0, iv0, y1), P(iu1, iv1, y1), P(iu1, iv1, yp), P(iu0, iv0, yp)], nIn, [[0, 0], [len / 4, 0], [len / 4, ph / 4], [0, ph / 4]], c, idxR, [0.7, 0.7, 0.9, 0.9]);
+        face([P(u0, v0, yp), P(u1, v1, yp), P(iu1, iv1, yp), P(iu0, iv0, yp)], UP, [[0, 0], [len / 4, 0], [len / 4, 0.05], [0, 0.05]], roofC, idxR, 1.05);
+      }
+      // stair room on the roof (most buildings of two storeys or more), the water tank on top of it
+      const floors = Math.max(1, Math.round((hh - 0.7) / 3.1));
+      const stair = floors >= 2 && w > 6 && d > 6 && hash1(id, 23) < 0.7;
+      if (stair) {
+        const sw = 2.6, sh = 2.5, su0 = hw - pt - sw, sv0 = -hd + pt, su1 = hw - pt, sv1 = -hd + pt + sw;
+        const ys = y1 + sh;
+        const box: [number, number, number, number][] = [[su0, sv1, su1, sv1], [su1, sv1, su1, sv0], [su1, sv0, su0, sv0], [su0, sv0, su0, sv1]];
+        for (const [a0, b0, a1, b1] of box) {
+          const mu = (a0 + a1) / 2 - (su0 + su1) / 2, mv = (b0 + b1) / 2 - (sv0 + sv1) / 2, L = Math.hypot(mu, mv) || 1;
+          face([P(a0, b0, y1), P(a1, b1, y1), P(a1, b1, ys), P(a0, b0, ys)], N(mu / L, mv / L), [[0, 0], [0.65, 0], [0.65, 0.6], [0, 0.6]], c, idxR, [0.75, 0.75, 1, 1]);
+        }
+        face([P(su0, sv1, ys), P(su1, sv1, ys), P(su1, sv0, ys), P(su0, sv0, ys)], UP, [[0, 0], [0.6, 0], [0.6, 0.6], [0, 0.6]], roofC, idxR);
+        if (hash1(id + 11) < 0.8) tanks.push(new THREE.Matrix4().makeTranslation(...(P((su0 + su1) / 2, (sv0 + sv1) / 2, ys) as [number, number, number])));
+      } else if (hash1(id + 11) < 0.55) {
+        tanks.push(new THREE.Matrix4().makeTranslation(...(P(hw * 0.5, -hd * 0.4, y1) as [number, number, number])));
       }
     }
     const g = new THREE.BufferGeometry();
