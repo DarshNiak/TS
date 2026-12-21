@@ -2,19 +2,18 @@ import { readFileSync } from 'node:fs';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { TERRAIN } from '../src/data/terrain';
-import { COVER, coverAt, groundColliders, heightAt, loadGround, type Ground } from '../src/world/ground';
+import { COVER, coverAt, groundBytes, groundColliders, heightAt, loadGround, type Ground } from '../src/world/ground';
 import { GROUND_Y } from '../src/sim/physics';
 
 let g: Ground;
 beforeAll(async () => {
   await RAPIER.init();
-  const b = readFileSync('public/terrain/amalsad.bin');
-  g = loadGround(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength));
+  g = loadGround(groundBytes(JSON.parse(readFileSync('public/terrain/amalsad.json', 'utf8'))));
 });
 
 describe('real ground (Amalsad - Bilimora)', () => {
   it('covers both towns, at real heights above the sea', () => {
-    expect(g.nx * g.nz * 3).toBe(readFileSync('public/terrain/amalsad.bin').byteLength);
+    expect(g.nx * g.nz * 3).toBe(groundBytes(JSON.parse(readFileSync('public/terrain/amalsad.json', 'utf8'))).byteLength);
     // Bilimora (20.7695 N, 72.9615 E) is about 5.3 km south and 1.6 km east of the depot
     const KX = 111320 * Math.cos((TERRAIN.origin[0] * Math.PI) / 180);
     const bx = (72.9615 - TERRAIN.origin[1]) * KX, bz = -(20.7695 - TERRAIN.origin[0]) * 110574;

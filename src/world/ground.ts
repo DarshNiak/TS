@@ -31,7 +31,15 @@ function yardDistance(x: number, z: number): number {
   return d;
 }
 
-/** Read public/terrain/amalsad.bin. The yard is levelled (as a real one is): flat just under its
+/** The bytes of public/terrain/amalsad.json ({ data: base64 }). */
+export function groundBytes(json: { data: string }): ArrayBuffer {
+  const s = atob(json.data);
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+  return out.buffer;
+}
+
+/** Read the ground data (heights in cm, then land cover). The yard is levelled (as a real one is): flat just under its
  *  concrete, blending into the real ground over 60 m around it. */
 export function loadGround(buf: ArrayBuffer): Ground {
   const { nx, nz, x0, z0, step, depot } = TERRAIN;

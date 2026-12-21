@@ -11,7 +11,7 @@ import { chooseQuality, isTouchDevice } from './render/quality';
 import { chooseBackend, createRenderer, watchWebGPU } from './render/renderer';
 import { buildScene, buildSky } from './render/scene';
 import { buildGround } from './render/groundmesh';
-import { COVER, coverAt, groundColliders, heightAt, loadGround, onGround, type Ground } from './world/ground';
+import { COVER, coverAt, groundBytes, groundColliders, heightAt, loadGround, onGround, type Ground } from './world/ground';
 import { TERRAIN } from './data/terrain';
 import { buildTrailer, type TrailerModel } from './render/trailermodel';
 import { buildTruck } from './render/truckmodel';
@@ -85,7 +85,7 @@ async function boot(): Promise<void> {
   let ground: Ground | null = null;
   if (onMap) {
     loading.textContent = 'Loading Amalsad – Bilimora…';
-    ground = loadGround(await fetch('./terrain/amalsad.bin').then((r) => { if (!r.ok) throw new Error(`terrain ${r.status}`); return r.arrayBuffer(); }));
+    ground = loadGround(groundBytes(await fetch('./terrain/amalsad.json').then((r) => { if (!r.ok) throw new Error(`terrain ${r.status}`); return r.json(); })));
   }
   const { scene, sun } = ground ? buildSky(quality, quality.name === 'low' ? 1400 : 2400) : buildScene(quality);
   if (ground) buildGround(scene, ground);

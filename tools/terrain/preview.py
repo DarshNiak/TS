@@ -8,7 +8,8 @@ from build import DEPOT, KX, KZ, ROOT, CACHE
 import re, json
 meta = json.loads(re.search(r'TERRAIN = (\{.*\}) as const', open(os.path.join(ROOT, 'src/data/terrain.ts')).read()).group(1))
 nx, nz, step = meta['nx'], meta['nz'], meta['step']
-b = open(os.path.join(ROOT, 'public/terrain/amalsad.bin'), 'rb').read()
+import base64
+b = base64.b64decode(json.load(open(os.path.join(ROOT, 'public/terrain/amalsad.json')))['data'])
 h = np.frombuffer(b[:nx * nz * 2], dtype='<i2').reshape(nz, nx) / 100
 c = np.frombuffer(b[nx * nz * 2:], dtype=np.uint8).reshape(nz, nx)
 gz, gx = np.gradient(h * 4, step)  # 4x for the shading only

@@ -12,13 +12,13 @@ quarter of them locally (standing crops and field bunds lift some), and a smooth
 plate, bent as little as it can be) is fitted through them under the trees and buildings. Rivers and ponds keep their water level.
 Checked on a tenth of the open fields left out of the fit: 0.5 m off on average.
 
-Writes public/terrain/amalsad.bin (heights in cm, int16, then land cover, uint8, row by row from
-the north-west corner) and src/data/terrain.ts (the grid's size and place).
+Writes public/terrain/amalsad.json (base64 of: heights in cm, int16, then land cover, uint8, row by
+row from the north-west corner) and src/data/terrain.ts (the grid's size and place).
 
 Credits: Copernicus DEM (c) DLR e.V. 2010-2014 and (c) Airbus Defence and Space GmbH 2014-2018,
 provided under COPERNICUS by the European Union and ESA; ESA WorldCover 2021 (CC BY 4.0).
 """
-import json, math, os, sys, urllib.request
+import base64, json, math, os, sys, urllib.request
 import numpy as np
 import rasterio
 from rasterio.merge import merge
@@ -130,17 +130,17 @@ def main():
     print(f'ground {h.min():.1f} .. {h.max():.1f} m above sea level (median {np.median(h):.1f}); depot {hd:.2f} m')
     os.makedirs(os.path.join(ROOT, 'public', 'terrain'), exist_ok=True)
     cm = np.round(h * 100).astype('<i2')
-    with open(os.path.join(ROOT, 'public', 'terrain', 'amalsad.bin'), 'wb') as f:
-        f.write(cm.tobytes())
-        f.write(cover.tobytes())
+    # one JSON file (any static host serves it, and compresses it): the bytes in base64
+    with open(os.path.join(ROOT, 'public', 'terrain', 'amalsad.json'), 'w') as f:
+        json.dump({'data': base64.b64encode(cm.tobytes() + cover.tobytes()).decode()}, f)
     meta = {'x0': x0, 'z0': z0, 'step': STEP, 'nx': nx, 'nz': nz, 'depot': round(hd, 2), 'origin': list(DEPOT),
             'bounds': {'west': WEST, 'east': EAST, 'south': SOUTH, 'north': NORTH}}
     with open(os.path.join(ROOT, 'src', 'data', 'terrain.ts'), 'w') as f:
-        f.write('// Made by tools/terrain/build.py: the real ground heights grid (public/terrain/amalsad.bin).\n')
-        f.write('// Heights in cm above sea level (int16), then ESA WorldCover land cover (uint8), row by row\n')
+        f.write('// Made by tools/terrain/build.py: the real ground heights grid (public/terrain/amalsad.json).\n')
+        f.write('// Base64 of: heights in cm above sea level (int16), then ESA WorldCover land cover (uint8), row by row\n')
         f.write('// from the north-west corner; x east and z south in metres from the depot.\n')
         f.write(f'export const TERRAIN = {json.dumps(meta)} as const;\n')
-    print('wrote public/terrain/amalsad.bin and src/data/terrain.ts')
+    print('wrote public/terrain/amalsad.json and src/data/terrain.ts')
 
 
 if __name__ == '__main__':

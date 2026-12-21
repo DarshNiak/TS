@@ -37,7 +37,7 @@ the lower quarter of them locally, and the smoothest surface through them is fit
 trees and buildings; rivers and ponds keep their water level. On a tenth of the fields left out
 of the fit it is 0.5 m off on average; under the large orchards, far from any field, it can be
 off by more. The depot yard is levelled, blending into the real ground over 60 m. The data is
-`public/terrain/amalsad.bin` (heights in cm, then land cover) with its size and place in
+`public/terrain/amalsad.json` (base64 of the heights in cm, then the land cover) with its size and place in
 `src/data/terrain.ts`; `src/world/ground.ts` makes it the physics heightfield and
 `src/render/groundmesh.ts` the meshes, on the same triangles.
 
