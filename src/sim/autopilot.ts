@@ -81,7 +81,8 @@ export class Autopilot {
     target = Math.min(target, Math.sqrt(2 * o.decel * Math.max(0, this.remaining() - 3)));
     const err = target - v;
     const accel = err > 0 ? Math.min(1, err * 0.6 + 0.15) : 0;
-    const brake = err < -0.8 ? Math.min(1, -err * 0.25) : 0;
+    // (at the end, hold it: on a downhill road a light brake lets it creep on)
+    const brake = target < 0.3 ? 0.6 : err < -0.8 ? Math.min(1, -err * 0.25) : 0;
     return { steer, steerAnalog: true, accel, brake, clutch: 0 };
   }
 }

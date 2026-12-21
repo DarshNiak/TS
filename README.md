@@ -5,7 +5,7 @@ in Navsari district, Gujarat.
 Co-op is peer-to-peer (no game server), with Firebase for accounts and cloud saves.
 
 - Product requirements and build order: [RTE-Truck-Simulator-PRD.md](RTE-Truck-Simulator-PRD.md)
-- Current milestone: **M3 — the real world**, rebuilt from scratch, ground first: the real ground heights of Amalsad – Bilimora are in (see below); roads, buildings and trees come next. The first map (built from open map and satellite data) was removed with all its code. Done before it: M0 — Skeleton, M1 — Drive a truck (keyboard, gamepad, wheel and touch input), M2 — Trailers and cargo (coupling, jack-knifing, load, damage, the depot's delivery bays).
+- Current milestone: **M3 — the real world**, rebuilt from scratch, ground first: the real ground heights of Amalsad – Bilimora are in, with the real roads and railway shaped into it metre by metre near the truck (see below); buildings and trees come next. The first map (built from open map and satellite data) was removed with all its code. Done before it: M0 — Skeleton, M1 — Drive a truck (keyboard, gamepad, wheel and touch input), M2 — Trailers and cargo (coupling, jack-knifing, load, damage, the depot's delivery bays).
 - Play the latest build: https://darshniak.github.io/TS/
 
 ## Develop
@@ -19,15 +19,35 @@ npm run e2e        # after a build: Playwright smoke check, screenshots in tests
 ```
 
 Address options: `?webgl` forces the WebGL2 backend, `?webgpu` forces WebGPU (even on a
-software adapter), `?nosw` skips the service worker, `?track` opens the M0 test track instead of the map, `?at=20.7695,72.9615,90` starts at that latitude and longitude on the ground (facing 90° = north; 0 = east), `?truck=bhim-1618` drives that truck (ids below), and `?debug` puts the session on `window.__session` for the console.
+software adapter), `?nosw` skips the service worker, `?track` opens the M0 test track instead of the map, `?flat` the map's 20 m ground without the roads, `?at=20.7695,72.9615,90` starts at that latitude and longitude on the ground (facing 90° = north; 0 = east), `?truck=bhim-1618` drives that truck (ids below), and `?debug` puts the session on `window.__session` for the console.
 
-## The map: real ground (M3, step 1)
+## The map: real ground, roads and railway (M3, steps 1 and 2)
 
 The game starts at the depot near Amalsad on the real ground of Amalsad – Bilimora: 9.4 km by
 11.1 km (72.915–73.005° E, 20.745–20.845° N), heights every 20 m, the Kaveri and Ambika valleys
-near sea level and the land between them up to about 18 m. Nothing is built on it yet, and the
-ground is tinted by its land cover (orchards, fields, towns, water); driving into a river or pond
-puts the truck back at the depot.
+near sea level and the land between them up to about 18 m. The ground is tinted by its land
+cover (orchards, fields, towns, water); driving into a river or pond (not over it on a bridge)
+puts the truck back at the depot. No buildings or trees yet.
+
+The roads and the railway are where they really are (OpenStreetMap, via Overture Maps), with
+their real bridges. Their shapes are how roads are built here, since no survey of this area is
+public (widths from the Indian Roads Congress: highways 7 m, district roads 5.5 m, village roads
+3.75 m):
+
+- in open country a road runs on a low embankment (0.35–0.9 m) with earth shoulders, side slopes
+  and a ditch; in a town it sits just above the ground with a kerb and a drain each side;
+- its level follows the real ground, smoothed along it, never steeper than its class allows;
+- the railway runs on a 2 m embankment of ballast with broad-gauge rails; roads climb onto it at
+  level crossings; bridges over it, over roads and over rivers have decks, parapets and piers,
+  with approach embankments up to them; roads meet at junctions at one level.
+
+Near the truck the ground is sampled every metre (2 m on phones) out to about 200 m, every 4 m
+(8 m) out to 1–1.5 km, and the 20 m ground beyond; tiles load nearest first while you drive. The
+physics has the 1 m ground under the truck and trailer (and the 20 m ground 3 m below it, as a
+net). Road edges are drawn per pixel, so they stay sharp at every level. `src/world/lines.ts`
+makes the shapes, `src/world/detail.ts` the tiles, their physics and the bridge decks, and
+`src/render/detailmesh.ts` and `linesmesh.ts` draw them. `python3 tools/map/extract.py` reads
+the roads from Overture, and `python3 tools/map/roads.py` writes `public/map/roads.json`.
 
 How the heights are made (`python3 tools/terrain/build.py`, then `python3 tools/terrain/preview.py`
 for a shaded relief picture): the Copernicus DEM (30 m) is a surface model, so over the orchards
@@ -43,7 +63,7 @@ off by more. The depot yard is levelled, blending into the real ground over 60 m
 
 Credits: Copernicus DEM © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH 2014–2018,
 provided under COPERNICUS by the European Union and ESA; land cover © ESA WorldCover project 2021
-(CC BY 4.0).
+(CC BY 4.0); roads and railway © OpenStreetMap contributors (ODbL), via Overture Maps.
 
 ## The yard job (M2)
 
@@ -118,18 +138,21 @@ src/
   config.ts        version, sim rate
   data/            tunable numbers (track, trucks, trailers and cargo, yard), the ground grid's
                    size and place (terrain.ts)
-  world/           the real ground: heights, land cover, physics heightfield
+  world/           the real ground (heights, land cover), the roads and railway shaped into it,
+                   the detailed ground's tiles, physics heightfields and bridge decks
   sim/             deterministic simulation: fixed-step clock, seeded RNG, track maths,
                    Rapier world, truck body, drivetrain (engine, clutch, gearbox), driver assists,
                    trailer, fifth wheel, yard and bays, damage, the driving session and job,
                    a route-following autopilot
   input/           keyboard, gamepad and steering-wheel input
   audio/           synthesised sound: audio bus, diesel engine voice
-  render/          three.js renderer, sky, track and yard, the ground, truck and trailer
+  render/          three.js renderer, sky, track and yard, the ground in three levels of
+                   detail, bridges and rails, truck and trailer
                    models, cameras
   ui/              HUD, dashboard, job card, garage, controls card, touch controls, wheel setup
-public/            PWA manifest, icon, service worker, terrain/ (the ground data)
+public/            PWA manifest, icon, service worker, terrain/ (the ground data), map/ (roads)
 tools/terrain/     builds the ground data from the Copernicus DEM and ESA WorldCover
+tools/map/         reads the roads and railway from Overture Maps
 tests/             Vitest unit tests; e2e/ Playwright smoke check
 ```
 

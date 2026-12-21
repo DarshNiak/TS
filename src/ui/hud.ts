@@ -11,7 +11,7 @@ export interface HudStats {
   /** the player's truck, for the smoke check */
   truck?: { speed: number; kmh: number; gear: string; rpm: number; x: number; z: number; heading: number; camera: string };
   /** the real ground under the truck: height above sea level (m) and ESA WorldCover class */
-  world?: { ground: number; cover: number };
+  world?: { ground: number; cover: number; near: number; far: number; solid: number };
   job?: { stage: string; coupled: boolean; coupleDistance: number; cornersIn: number; damageTruck: number; damageCargo: number };
 }
 

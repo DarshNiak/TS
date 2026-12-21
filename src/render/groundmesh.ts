@@ -12,7 +12,7 @@ const TINT: Record<number, [number, number, number]> = {
   [COVER.shrubs]: [0.42, 0.45, 0.25],
   [COVER.grass]: [0.5, 0.55, 0.3],
   [COVER.crops]: [0.56, 0.56, 0.34],
-  [COVER.built]: [0.55, 0.5, 0.42],
+  [COVER.built]: [0.5, 0.48, 0.36],
   [COVER.bare]: [0.62, 0.55, 0.43],
   [COVER.water]: [0.24, 0.36, 0.42],
   [COVER.wetland]: [0.32, 0.42, 0.3],
@@ -20,11 +20,28 @@ const TINT: Record<number, [number, number, number]> = {
 };
 const tintOf = (c: number) => TINT[c] ?? TINT[COVER.grass];
 
-export function buildGround(scene: THREE.Scene, g: Ground): THREE.Group {
+/** The land-cover colour at (x, z), blended between the grid points around it. */
+export function tintAt(g: Ground, x: number, z: number, out: [number, number, number]): [number, number, number] {
+  const fx = Math.min(g.nx - 1.000001, Math.max(0, (x - g.x0) / g.step));
+  const fz = Math.min(g.nz - 1.000001, Math.max(0, (z - g.z0) / g.step));
+  const i = Math.floor(fx), j = Math.floor(fz), u = fx - i, v = fz - j;
+  out[0] = out[1] = out[2] = 0;
+  for (const [di, dj, w] of [[0, 0, (1 - u) * (1 - v)], [1, 0, u * (1 - v)], [0, 1, (1 - u) * v], [1, 1, u * v]]) {
+    const t = tintOf(g.cover[(j + dj) * g.nx + i + di]);
+    out[0] += t[0] * w; out[1] += t[1] * w; out[2] += t[2] * w;
+  }
+  return out;
+}
+
+/** The ground's material: lit, vertex-coloured, with a fine noise for texture. */
+export function groundMaterial(): THREE.MeshStandardNodeMaterial {
+  const tex = noiseTexture([200, 200, 200], 0.35, 7);
+  return new THREE.MeshStandardNodeMaterial({ vertexColors: true, map: tex, roughness: 1, metalness: 0 });
+}
+
+export function buildGround(scene: THREE.Scene, g: Ground, mat: THREE.Material = groundMaterial()): THREE.Group {
   const group = new THREE.Group();
   group.name = 'ground';
-  const tex = noiseTexture([200, 200, 200], 0.35, 7);
-  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, map: tex, roughness: 1, metalness: 0 });
   for (let cj = 0; cj < g.nz - 1; cj += CHUNK) for (let ci = 0; ci < g.nx - 1; ci += CHUNK) {
     const ni = Math.min(CHUNK, g.nx - 1 - ci), nj = Math.min(CHUNK, g.nz - 1 - cj);
     const vx = ni + 1, vz = nj + 1;

@@ -32,6 +32,8 @@ async function check(browser, query, name, drive) {
   const fail = [];
   // the real ground: the depot stands 7 m above sea level
   if (!query.includes('track') && !(s.world && Math.abs(s.world.ground - 7.1) < 0.3)) fail.push(`${name}: real ground not loaded (${JSON.stringify(s.world)})`);
+  // the detailed ground (roads shaped in) drawn around the truck and solid under it
+  if (!query.includes('track') && !(s.world && s.world.near > 20 && s.world.far > 3 && s.world.solid >= 9)) fail.push(`${name}: detailed ground not loaded (${JSON.stringify(s.world)})`);
   if (drive) {
     // release the parking brake, hold the accelerator, steer a little, then look from each camera
     await page.keyboard.press('Space');

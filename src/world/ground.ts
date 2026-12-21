@@ -80,8 +80,10 @@ export function coverAt(g: Ground, x: number, z: number): number {
 export const onGround = (g: Ground, x: number, z: number, margin = 0) =>
   x >= g.x0 + margin && x <= g.x0 + (g.nx - 1) * g.step - margin && z >= g.z0 + margin && z <= g.z0 + (g.nz - 1) * g.step - margin;
 
-/** The ground as one Rapier heightfield, and walls round the edge of the map. */
-export function groundColliders(world: RAPIER.World, g: Ground): void {
+/** The ground as one Rapier heightfield, and walls round the edge of the map. With the detailed
+ *  ground near the truck, this one is a net a few metres under it (dy), in case anything gets
+ *  ahead of the detail. */
+export function groundColliders(world: RAPIER.World, g: Ground, dy = 0): void {
   const { nx, nz, step } = g;
   // Rapier: (nrows + 1) x (ncols + 1) heights, column-major; rows run along z, columns along x
   const rows = nz - 1, cols = nx - 1;
@@ -90,7 +92,7 @@ export function groundColliders(world: RAPIER.World, g: Ground): void {
   const sx = cols * step, sz = rows * step;
   world.createCollider(
     RAPIER.ColliderDesc.heightfield(rows, cols, h, { x: sx, y: 1, z: sz })
-      .setTranslation(g.x0 + sx / 2, 0, g.z0 + sz / 2)
+      .setTranslation(g.x0 + sx / 2, dy, g.z0 + sz / 2)
       .setFriction(1),
   );
   const cx = g.x0 + sx / 2, cz = g.z0 + sz / 2;

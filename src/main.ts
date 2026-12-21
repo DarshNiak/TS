@@ -11,14 +11,19 @@ import { chooseQuality, isTouchDevice } from './render/quality';
 import { chooseBackend, createRenderer, watchWebGPU } from './render/renderer';
 import { buildScene, buildSky } from './render/scene';
 import { buildGround } from './render/groundmesh';
+import { DETAIL, DetailGround } from './render/detailmesh';
+import { buildLines } from './render/linesmesh';
 import { COVER, coverAt, groundBytes, groundColliders, heightAt, loadGround, onGround, type Ground } from './world/ground';
+import { YARD } from './data/yard';
+import { Lines, newSample, type RoadsJson } from './world/lines';
+import { DetailPhysics, DetailTiles, deckColliders } from './world/detail';
 import { TERRAIN } from './data/terrain';
 import { buildTrailer, type TrailerModel } from './render/trailermodel';
 import { buildTruck } from './render/truckmodel';
 import { buildMarkers, buildYard } from './render/yardmesh';
 import { gearLabel } from './sim/drivetrain';
 import { FixedStep } from './sim/fixed';
-import { initPhysics } from './sim/physics';
+import { GROUND_Y, initPhysics } from './sim/physics';
 import { Session, type GameEvent, type SessionCommand } from './sim/session';
 import type { Pose } from './sim/truck';
 import { Dash } from './ui/dash';
@@ -80,15 +85,26 @@ async function boot(): Promise<void> {
     throw err;
   }
   const { renderer, backend } = made;
-  // the real ground of Amalsad - Bilimora (heights only so far), or ?track for the M0 test track
+  // the real ground of Amalsad - Bilimora with its roads and railway, or ?track for the M0 test
+  // track; ?flat: the 20 m ground alone
   const onMap = !params.has('track');
   let ground: Ground | null = null;
+  let lines: Lines | null = null;
+  const getJson = (url: string) => fetch(url).then((r) => { if (!r.ok) throw new Error(`${url} ${r.status}`); return r.json(); });
   if (onMap) {
     loading.textContent = 'Loading Amalsad – Bilimora…';
-    ground = loadGround(groundBytes(await fetch('./terrain/amalsad.json').then((r) => { if (!r.ok) throw new Error(`terrain ${r.status}`); return r.json(); })));
+    const [terrain, roads] = await Promise.all([getJson('./terrain/amalsad.json'), params.has('flat') ? null : getJson('./map/roads.json')]);
+    ground = loadGround(groundBytes(terrain));
+    if (roads) lines = new Lines(roads as RoadsJson, ground, { x: 0, z: YARD.apron.z1, y: GROUND_Y });
   }
   const { scene, sun } = ground ? buildSky(quality, quality.name === 'low' ? 1400 : 2400) : buildScene(quality);
-  if (ground) buildGround(scene, ground);
+  const detailTiles = lines ? new DetailTiles(lines, DETAIL[quality.name].near) : null;
+  const detail = ground && lines && detailTiles ? new DetailGround(scene, ground, lines, detailTiles, DETAIL[quality.name]) : null;
+  if (lines) buildLines(scene, lines);
+  else if (ground) buildGround(scene, ground);
+  const sample = newSample();
+  /** The shaped ground's height at (x, z). */
+  const groundY = (x: number, z: number) => (lines ? lines.sample(x, z, sample).y : ground ? heightAt(ground, x, z) : 0);
   const hud = new Hud(host, backend);
   // which truck: ?truck=<id>, else the one picked in the garage (G / 🚚)
   const SPEC = chosenTruck(params);
@@ -109,15 +125,31 @@ async function boot(): Promise<void> {
   window.addEventListener('touchstart', enableTouch, { once: true, passive: true });
 
   const session = new Session(SPEC, DT, 0, onMap);
-  if (ground) groundColliders(session.world, ground);
+  // the 20 m ground solid (a few metres down when the detailed ground is on it), bridges, and
+  // the detailed ground under the truck and trailer as it goes
+  if (ground) groundColliders(session.world, ground, lines ? -3 : 0);
+  if (lines) deckColliders(session.world, lines);
+  const detailPhysics = detailTiles ? new DetailPhysics(session.world, detailTiles) : null;
+  const bodies = () => {
+    const p = session.truck.pose(), out = [{ x: p.x, z: p.z }];
+    if (session.trailer) { const t = session.trailer.pose(); out.push({ x: t.x, z: t.z }); }
+    return out;
+  };
   // ?at=lat,lon[,heading°]: start there on the ground instead of at the depot (heading 0 = east,
   // 90 = north)
   const at = params.get('at')?.split(',').map(Number);
   if (ground && at && at.length >= 2 && at.every(Number.isFinite)) {
     const x = (at[1] - TERRAIN.origin[1]) * 111320 * Math.cos((TERRAIN.origin[0] * Math.PI) / 180);
     const z = -(at[0] - TERRAIN.origin[0]) * 110574;
-    if (onGround(ground, x, z, 30)) session.teleport(x, z, ((at[2] ?? 0) * Math.PI) / 180, heightAt(ground, x, z) + 0.05);
+    if (onGround(ground, x, z, 30)) session.teleport(x, z, ((at[2] ?? 0) * Math.PI) / 180, groundY(x, z) + 0.05);
   }
+  if (detail) {
+    loading.textContent = 'Shaping the ground…';
+    await new Promise((r) => setTimeout(r, 0));
+    const p = session.truck.pose();
+    detail.fill(p.x, p.z);
+  }
+  detailPhysics?.update(bodies());
   const { truck, assist } = session;
   // ?debug: the session on window, for poking at it from the console or a test script
   if (params.has('debug')) (window as unknown as { __session: Session }).__session = session;
@@ -193,6 +225,7 @@ async function boot(): Promise<void> {
       }
     }
     raw = input.read(dt);
+    detailPhysics?.update(bodies());
 
     const step = clock.advance(dt, () => {
       const wasParked = assist.parkingBrake;
@@ -213,7 +246,9 @@ async function boot(): Promise<void> {
     const up = new THREE.Vector3(0, 1, 0).applyQuaternion(truckI.cur.q);
     upsideDown = up.y < 0.3 ? upsideDown + dt : 0;
     // in a river or pond for a moment: back to the depot
-    inWater = ground && coverAt(ground, truckI.cur.p.x, truckI.cur.p.z) === COVER.water ? inWater + dt : 0;
+    // (not on a bridge over it)
+    const tx = truckI.cur.p.x, tz = truckI.cur.p.z;
+    inWater = ground && coverAt(ground, tx, tz) === COVER.water && truckI.cur.p.y < groundY(tx, tz) + 1.5 ? inWater + dt : 0;
     if (truckI.cur.p.y < (ground ? ground.seaY - 20 : -20) || upsideDown > 3 || inWater > 1.5) { reset(); upsideDown = 0; inWater = 0; }
 
     model.root.updateMatrixWorld();
@@ -276,6 +311,8 @@ async function boot(): Promise<void> {
     events.length = 0;
 
     renderer.render(scene, rig.camera);
+    // more of the detailed ground around the truck, a few milliseconds a frame
+    detail?.update(truckI.cur.p.x, truckI.cur.p.z, quality.name === 'low' ? 3 : 4);
     const tp = truck.pose();
     hud.stats.truck = {
       speed: truck.speed, kmh: Math.abs(truck.speed) * 3.6, gear: gearLabel(truck.dt), rpm: truck.dt.rpm,
@@ -285,7 +322,12 @@ async function boot(): Promise<void> {
       stage: j.stage, coupled: session.hitch.coupled, coupleDistance: session.couple?.distance ?? -1,
       cornersIn: session.bayCheck?.cornersIn ?? -1, damageTruck: session.damage.truck, damageCargo: session.damage.cargo,
     };
-    if (ground) hud.stats.world = { ground: heightAt(ground, tp.x, tp.z) - ground.seaY, cover: coverAt(ground, tp.x, tp.z) };
+    if (ground) {
+      hud.stats.world = {
+        ground: groundY(tp.x, tp.z) - ground.seaY, cover: coverAt(ground, tp.x, tp.z),
+        near: detail?.near.tiles.size ?? 0, far: detail?.far.tiles.size ?? 0, solid: detailPhysics?.solid.length ?? 0,
+      };
+    }
     hud.frame(dt, session.tick);
     touchUi?.update(assist.steerNow, truck.dt.mode === 'manual', assist.parkingBrake);
     dash.update({ speed: truck.speed, dt: truck.dt, parking: assist.parkingBrake, dir: assist.dir, muted: settings.muted, device: input.lastDevice });
