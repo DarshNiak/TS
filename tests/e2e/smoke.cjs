@@ -126,49 +126,6 @@ async function yard(browser) {
   return fail;
 }
 
-// Amalsad – Bilimora map: tiles stream in, the region map opens, and the autopilot drives out of
-// the depot down the state highway towards Bilimora with no tile missing under the truck.
-async function world(browser) {
-  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
-  const errors = [];
-  page.on('pageerror', (e) => errors.push(String(e)));
-  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
-  await page.goto(`http://localhost:${PORT}/?nosw&webgl&debug`);
-  await page.waitForFunction(() => window.__rte && window.__rte.world && window.__rte.frames > 30, null, { timeout: 60000 });
-  const fail = [];
-  await page.keyboard.press('KeyH');
-  await page.keyboard.press('Tab');
-  await page.waitForTimeout(500);
-  if (!(await page.locator('#map').isVisible())) fail.push('world: map did not open');
-  await page.screenshot({ path: path.join(out, 'world-map.png') });
-  await page.keyboard.press('Tab');
-  const ok = await page.evaluate(() => window.__autopilot('bilimora'));
-  if (!ok) fail.push('world: no route to Bilimora');
-  const t0 = Date.now();
-  let top = 0, w = null, t = null, shot = 0, start = await page.evaluate(() => ({ ...window.__rte.truck })), dist = 0;
-  while (Date.now() - t0 < 150000) {
-    await page.waitForTimeout(1000);
-    ({ w, t } = await page.evaluate(() => ({ w: { ...window.__rte.world }, t: { ...window.__rte.truck } })));
-    top = Math.max(top, t.kmh);
-    dist += Math.hypot(t.x - start.x, t.z - start.z); // driven along the road, polled each second
-    start = t;
-    if (shot === 0 && t.kmh > 70) { await page.screenshot({ path: path.join(out, 'world-drive.png') }); shot = 1; }
-    if (!w.autopilot) break;
-  }
-  await page.screenshot({ path: path.join(out, 'world-end.png') });
-  const place = await page.locator('#place').textContent();
-  console.log(`     world: top ${top.toFixed(0)} km/h, ${dist.toFixed(0)} m driven in ${((Date.now() - t0) / 1000).toFixed(0)} s, tiles ${w.physics} solid / ${w.views} drawn, misses ${w.misses}, slowest tile ${w.worstBuildMs} ms, at "${place}"`);
-  if (!(top > 70)) fail.push(`world: autopilot top speed ${top.toFixed(0)} km/h`);
-  if (!(dist > 800)) fail.push(`world: only ${dist.toFixed(0)} m driven`);
-  if (w.misses !== 0) fail.push(`world: ${w.misses} frames with a missing tile under the truck`);
-  if (errors.length) fail.push('world page errors: ' + errors.join(' | '));
-  console.log(`${fail.length ? 'FAIL' : 'ok  '} world`);
-  await page.close();
-  return fail;
-}
-
-// Rigid truck: the garage lists every truck; the 10-wheeler drives off, then parked in its
-// loading bay with the parking brake set it loads, and the load shows on the bed.
 async function rigid(browser) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
   const errors = [];
@@ -312,7 +269,6 @@ async function phone(browser) {
     if (want('auto')) failures = failures.concat(await check(browser, '?nosw', 'auto'));
     if (want('webgl2')) failures = failures.concat(await check(browser, '?nosw&webgl', 'webgl2', true));
     if (want('yard')) failures = failures.concat(await yard(browser));
-    if (want('world')) failures = failures.concat(await world(browser));
     if (want('rigid')) failures = failures.concat(await rigid(browser));
     if (want('phone')) failures = failures.concat(await phone(browser));
   } finally {

@@ -17,7 +17,7 @@ export const GROUND_Y = 0.06;
 export const GROUND_HALF = 5000;
 
 /** A physics world. With `flat`, an endless flat slab is the ground (the test track); without,
- *  the ground comes from map tiles (src/world/stream.ts). */
+ *  the ground is added by whoever builds the world (no map yet). */
 export function createWorld(dt: number, flat = true): RAPIER.World {
   const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
   world.timestep = dt;

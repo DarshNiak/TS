@@ -53,7 +53,6 @@ export class Dash {
         <tr><td>Shift</td><td>Clutch pedal</td></tr>
         <tr><td>I</td><td>Engine on / off</td></tr>
         <tr><td>C</td><td>Camera: chase → cab → top-down → free</td></tr>
-        <tr><td>Tab</td><td>Region map</td></tr>
         <tr><td>G</td><td>Garage: pick a truck (tractor unit or rigid)</td></tr>
         <tr><td>Drag / scroll</td><td>Look around / zoom</td></tr>
         <tr><td>Home</td><td>Reset truck</td></tr>
