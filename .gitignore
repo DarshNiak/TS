@@ -4,3 +4,4 @@ dist/
 *.log
 tests/e2e/out/
 __pycache__/
+tools/terrain/cache/

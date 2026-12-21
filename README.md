@@ -5,7 +5,7 @@ in Navsari district, Gujarat.
 Co-op is peer-to-peer (no game server), with Firebase for accounts and cloud saves.
 
 - Product requirements and build order: [RTE-Truck-Simulator-PRD.md](RTE-Truck-Simulator-PRD.md)
-- Current milestone: **M3 — the real world**, starting again. The first Amalsad–Bilimora map (built from open map and satellite data) was removed, with all its code, to rebuild the map from scratch with a different approach. Until then the game runs on the M0 test track and the depot yard. Done before it: M0 — Skeleton, M1 — Drive a truck (keyboard, gamepad, wheel and touch input), M2 — Trailers and cargo (coupling, jack-knifing, load, damage, the depot's delivery bays).
+- Current milestone: **M3 — the real world**, rebuilt from scratch, ground first: the real ground heights of Amalsad – Bilimora are in (see below); roads, buildings and trees come next. The first map (built from open map and satellite data) was removed with all its code. Done before it: M0 — Skeleton, M1 — Drive a truck (keyboard, gamepad, wheel and touch input), M2 — Trailers and cargo (coupling, jack-knifing, load, damage, the depot's delivery bays).
 - Play the latest build: https://darshniak.github.io/TS/
 
 ## Develop
@@ -19,7 +19,31 @@ npm run e2e        # after a build: Playwright smoke check, screenshots in tests
 ```
 
 Address options: `?webgl` forces the WebGL2 backend, `?webgpu` forces WebGPU (even on a
-software adapter), `?nosw` skips the service worker, `?truck=bhim-1618` drives that truck (ids below), and `?debug` puts the session on `window.__session` for the console.
+software adapter), `?nosw` skips the service worker, `?track` opens the M0 test track instead of the map, `?at=20.7695,72.9615,90` starts at that latitude and longitude on the ground (facing 90° = north; 0 = east), `?truck=bhim-1618` drives that truck (ids below), and `?debug` puts the session on `window.__session` for the console.
+
+## The map: real ground (M3, step 1)
+
+The game starts at the depot near Amalsad on the real ground of Amalsad – Bilimora: 9.4 km by
+11.1 km (72.915–73.005° E, 20.745–20.845° N), heights every 20 m, the Kaveri and Ambika valleys
+near sea level and the land between them up to about 18 m. Nothing is built on it yet, and the
+ground is tinted by its land cover (orchards, fields, towns, water); driving into a river or pond
+puts the truck back at the depot.
+
+How the heights are made (`python3 tools/terrain/build.py`, then `python3 tools/terrain/preview.py`
+for a shaded relief picture): the Copernicus DEM (30 m) is a surface model, so over the orchards
+and towns it measures treetops and roofs, about 3–7 m above the ground. The heights over open
+fields (ESA WorldCover 10 m: crops, grass, bare earth, open for 100 m around) are taken as ground,
+the lower quarter of them locally, and the smoothest surface through them is fitted under the
+trees and buildings; rivers and ponds keep their water level. On a tenth of the fields left out
+of the fit it is 0.5 m off on average; under the large orchards, far from any field, it can be
+off by more. The depot yard is levelled, blending into the real ground over 60 m. The data is
+`public/terrain/amalsad.bin` (heights in cm, then land cover) with its size and place in
+`src/data/terrain.ts`; `src/world/ground.ts` makes it the physics heightfield and
+`src/render/groundmesh.ts` the meshes, on the same triangles.
+
+Credits: Copernicus DEM © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH 2014–2018,
+provided under COPERNICUS by the European Union and ESA; land cover © ESA WorldCover project 2021
+(CC BY 4.0).
 
 ## The yard job (M2)
 
@@ -92,17 +116,20 @@ with **K** and remembered in the browser.
 ```
 src/
   config.ts        version, sim rate
-  data/            tunable numbers (track, trucks, trailers and cargo, yard)
+  data/            tunable numbers (track, trucks, trailers and cargo, yard), the ground grid's
+                   size and place (terrain.ts)
+  world/           the real ground: heights, land cover, physics heightfield
   sim/             deterministic simulation: fixed-step clock, seeded RNG, track maths,
                    Rapier world, truck body, drivetrain (engine, clutch, gearbox), driver assists,
                    trailer, fifth wheel, yard and bays, damage, the driving session and job,
                    a route-following autopilot
   input/           keyboard, gamepad and steering-wheel input
   audio/           synthesised sound: audio bus, diesel engine voice
-  render/          three.js renderer, sky, track and yard, truck and trailer
+  render/          three.js renderer, sky, track and yard, the ground, truck and trailer
                    models, cameras
   ui/              HUD, dashboard, job card, garage, controls card, touch controls, wheel setup
-public/            PWA manifest, icon, service worker
+public/            PWA manifest, icon, service worker, terrain/ (the ground data)
+tools/terrain/     builds the ground data from the Copernicus DEM and ESA WorldCover
 tests/             Vitest unit tests; e2e/ Playwright smoke check
 ```
 

@@ -30,6 +30,8 @@ async function check(browser, query, name, drive) {
   const s = await page.evaluate(() => ({ ...window.__rte }));
   await page.screenshot({ path: path.join(out, `${name}.png`) });
   const fail = [];
+  // the real ground: the depot stands 7 m above sea level
+  if (!query.includes('track') && !(s.world && Math.abs(s.world.ground - 7.1) < 0.3)) fail.push(`${name}: real ground not loaded (${JSON.stringify(s.world)})`);
   if (drive) {
     // release the parking brake, hold the accelerator, steer a little, then look from each camera
     await page.keyboard.press('Space');

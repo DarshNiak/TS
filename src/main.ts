@@ -9,7 +9,10 @@ import { Input, type Action } from './input/input';
 import { CameraRig } from './render/cameras';
 import { chooseQuality, isTouchDevice } from './render/quality';
 import { chooseBackend, createRenderer, watchWebGPU } from './render/renderer';
-import { buildScene } from './render/scene';
+import { buildScene, buildSky } from './render/scene';
+import { buildGround } from './render/groundmesh';
+import { COVER, coverAt, groundColliders, heightAt, loadGround, onGround, type Ground } from './world/ground';
+import { TERRAIN } from './data/terrain';
 import { buildTrailer, type TrailerModel } from './render/trailermodel';
 import { buildTruck } from './render/truckmodel';
 import { buildMarkers, buildYard } from './render/yardmesh';
@@ -77,8 +80,15 @@ async function boot(): Promise<void> {
     throw err;
   }
   const { renderer, backend } = made;
-  // no map yet: the depot yard and the test track on flat ground
-  const { scene, sun } = buildScene(quality);
+  // the real ground of Amalsad - Bilimora (heights only so far), or ?track for the M0 test track
+  const onMap = !params.has('track');
+  let ground: Ground | null = null;
+  if (onMap) {
+    loading.textContent = 'Loading Amalsad – Bilimora…';
+    ground = loadGround(await fetch('./terrain/amalsad.bin').then((r) => { if (!r.ok) throw new Error(`terrain ${r.status}`); return r.arrayBuffer(); }));
+  }
+  const { scene, sun } = ground ? buildSky(quality, quality.name === 'low' ? 1400 : 2400) : buildScene(quality);
+  if (ground) buildGround(scene, ground);
   const hud = new Hud(host, backend);
   // which truck: ?truck=<id>, else the one picked in the garage (G / 🚚)
   const SPEC = chosenTruck(params);
@@ -98,7 +108,16 @@ async function boot(): Promise<void> {
   // a touchscreen laptop: show the touch controls once the screen is touched
   window.addEventListener('touchstart', enableTouch, { once: true, passive: true });
 
-  const session = new Session(SPEC, DT, 0);
+  const session = new Session(SPEC, DT, 0, onMap);
+  if (ground) groundColliders(session.world, ground);
+  // ?at=lat,lon[,heading°]: start there on the ground instead of at the depot (heading 0 = east,
+  // 90 = north)
+  const at = params.get('at')?.split(',').map(Number);
+  if (ground && at && at.length >= 2 && at.every(Number.isFinite)) {
+    const x = (at[1] - TERRAIN.origin[1]) * 111320 * Math.cos((TERRAIN.origin[0] * Math.PI) / 180);
+    const z = -(at[0] - TERRAIN.origin[0]) * 110574;
+    if (onGround(ground, x, z, 30)) session.teleport(x, z, ((at[2] ?? 0) * Math.PI) / 180, heightAt(ground, x, z) + 0.05);
+  }
   const { truck, assist } = session;
   // ?debug: the session on window, for poking at it from the console or a test script
   if (params.has('debug')) (window as unknown as { __session: Session }).__session = session;
@@ -133,6 +152,7 @@ async function boot(): Promise<void> {
   let last = performance.now();
   let pending: SessionCommand[] = [];
   let upsideDown = 0;
+  let inWater = 0;
   let helpSeen = false; // the controls card shows until the player first drives off
   const events: GameEvent[] = [];
   let raw = input.read(0);
@@ -192,7 +212,9 @@ async function boot(): Promise<void> {
     // fell off the world, or on its roof for a few seconds: put it back
     const up = new THREE.Vector3(0, 1, 0).applyQuaternion(truckI.cur.q);
     upsideDown = up.y < 0.3 ? upsideDown + dt : 0;
-    if (truckI.cur.p.y < -20 || upsideDown > 3) { reset(); upsideDown = 0; }
+    // in a river or pond for a moment: back to the depot
+    inWater = ground && coverAt(ground, truckI.cur.p.x, truckI.cur.p.z) === COVER.water ? inWater + dt : 0;
+    if (truckI.cur.p.y < (ground ? ground.seaY - 20 : -20) || upsideDown > 3 || inWater > 1.5) { reset(); upsideDown = 0; inWater = 0; }
 
     model.root.updateMatrixWorld();
     model.update(truck.wheels(), assist.steerNow);
@@ -263,6 +285,7 @@ async function boot(): Promise<void> {
       stage: j.stage, coupled: session.hitch.coupled, coupleDistance: session.couple?.distance ?? -1,
       cornersIn: session.bayCheck?.cornersIn ?? -1, damageTruck: session.damage.truck, damageCargo: session.damage.cargo,
     };
+    if (ground) hud.stats.world = { ground: heightAt(ground, tp.x, tp.z) - ground.seaY, cover: coverAt(ground, tp.x, tp.z) };
     hud.frame(dt, session.tick);
     touchUi?.update(assist.steerNow, truck.dt.mode === 'manual', assist.parkingBrake);
     dash.update({ speed: truck.speed, dt: truck.dt, parking: assist.parkingBrake, dir: assist.dir, muted: settings.muted, device: input.lastDevice });
